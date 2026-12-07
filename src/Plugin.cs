@@ -13,6 +13,7 @@ namespace SupermarketChaosChzzk
         public ConfigEntry<bool> ShowStatus;
         public ConfigEntry<bool> TestHotkeys;
         public ConfigEntry<float> AlertDuration;
+        public ConfigEntry<bool> DumpTypes;
 
         public ConfigEntry<float> ShakeDuration, ShakeIntensity;
         public ConfigEntry<float> ExplodeForce, ExplodeRadius;
@@ -32,6 +33,8 @@ namespace SupermarketChaosChzzk
             TestHotkeys = c.Bind("General", "TestHotkeys", true,
                 "F8/F9/F10/F11 로 1천/5천/1만/3만원 가짜 후원 테스트");
             AlertDuration = c.Bind("General", "AlertDuration", 5f, "후원 알림 표시 시간(초)");
+            DumpTypes = c.Bind("Debug", "DumpTypes", true,
+                "게임 시작 시 BepInEx/ChzzkDump/types.txt 에 게임 클래스 목록 저장 (게임 전용 효과 개발용). F7 = 현재 씬 덤프");
 
             ShakeDuration = c.Bind("Effect.Shake", "Duration", 3f, "초");
             ShakeIntensity = c.Bind("Effect.Shake", "Intensity", 0.15f, "흔들림 세기(미터)");
@@ -88,6 +91,8 @@ namespace SupermarketChaosChzzk
                 _client.Start();
             }
 
+            if (_settings.DumpTypes.Value) GameDumper.DumpTypes(Logger);
+
             Logger.LogInfo($"{Name} {Version} 로드 완료");
         }
 
@@ -129,6 +134,11 @@ namespace SupermarketChaosChzzk
                     if (Input.GetKeyDown(KeyCode.F9)) FakeDonation(5000);
                     if (Input.GetKeyDown(KeyCode.F10)) FakeDonation(10000);
                     if (Input.GetKeyDown(KeyCode.F11)) FakeDonation(30000);
+                    if (Input.GetKeyDown(KeyCode.F7) && _settings.DumpTypes.Value)
+                    {
+                        var path = GameDumper.DumpScene(Logger);
+                        if (path != null) _effects.ShowAlert("씬 덤프 저장됨\n" + System.IO.Path.GetFileName(path));
+                    }
                 }
                 catch (InvalidOperationException)
                 {

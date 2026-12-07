@@ -38,6 +38,12 @@
 
 방송 없이 `F8`/`F9`/`F10`/`F11` = 1천/5천/1만/3만원 가짜 후원 (`TestHotkeys = false` 로 끄기).
 
+## 게임 분석용 덤프 (게임 전용 효과 개발용)
+
+- 게임 시작 시 `BepInEx/ChzzkDump/types.txt` 에 게임 클래스/메서드 이름 목록이 저장됩니다.
+- 게임 플레이 중 `F7` 을 누르면 현재 씬의 오브젝트 구조가 `BepInEx/ChzzkDump/scene_시간.txt` 로 저장됩니다.
+- 끄려면 cfg 의 `[Debug] DumpTypes = false`
+
 ## 문제 해결
 
 - 로그: `BepInEx/LogOutput.log`
