@@ -350,6 +350,17 @@ namespace ChaosDonation
             return true;
         }
 
+        /// <summary>바닥에 있는 상품을 그 자리에서 튕겨 날림 (동기화 포함)</summary>
+        public static bool KickLoose(Component prop, Vector3 velocity)
+        {
+            if (prop == null || IsOnShelf(prop) || InInventory(prop)) return false;
+            var m = Multi;
+            if (m != null) Call(mPrepareThrow, m, prop, 0UL);
+            Call(mThrow, prop, velocity);
+            NotifyWorld(prop);
+            return true;
+        }
+
         /// <summary>바닥 상품을 다른 위치로 옮김 (동기화 포함)</summary>
         public static void MoveLoose(Component prop, Vector3 position, Vector3 velocity)
         {

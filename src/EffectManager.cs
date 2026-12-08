@@ -78,6 +78,14 @@ namespace ChaosDonation
 
             Plugin.Log.LogInfo($"[ChaosDonation] {user} → {label} ({id})");
 
+            // 참가자 PC 는 매장(물건 배치)을 바꿀 권한이 없음 → 매장 효과는 방장 PC 에서만
+            if (GameApi.Available && GameApi.IsClient && DonationService.WorldEffects.Contains(id))
+            {
+                Plugin.Log.LogInfo("[ChaosDonation]    ↪ 참가자 PC 라서 실행 안 함 (매장 효과는 방장 PC 담당)");
+                Toast($"{label}: 매장 효과는 방장 PC에서 실행돼요");
+                return;
+            }
+
             // 다른 PC에서 실행되는 효과의 알림만 표시 (멀티)
             if (id == "notice")
             {
@@ -125,7 +133,13 @@ namespace ChaosDonation
                     if (!GameApi.DropFromBag()) GameApi.ThrowHeld(0.15f);
                 }); break;
                 // 선반에 정리된 물건을 최대 20개 바닥에 흩뿌림
-                case "prank": Scatter(15f, Cnt(20), 4f); break;
+                case "prank":
+                {
+                    int n = Scatter(15f, Cnt(20), 4f);
+                    Plugin.Log.LogInfo($"[ChaosDonation] 나쁜 장난: 물건 {n}개 날림");
+                    if (n == 0) Toast("나쁜 장난: 주변에 날릴 물건이 없어요");
+                    break;
+                }
                 // 든 물건과 같은 물건을 주변으로 끌어옴 (없으면 바닥의 무작위 물건)
                 case "magnet":
                     // 게임의 '같은 상품 끌어오기' 스킬 → 안 되면(든 것 없음/같은 상품 없음) 바닥 물건을 앞으로
@@ -259,6 +273,21 @@ namespace ChaosDonation
                     var prop = shelved[k];
                     shelved.RemoveAt(k);
                     if (GameApi.ScatterFromShelf(prop, GameRefs.RandomUpDir().normalized * force)) done++;
+                }
+                // 근처 선반이 비어 있으면 바닥 물건이라도 사방으로 튕겨 냄 (아무 일도 안 일어나는 것 방지)
+                if (done < count)
+                {
+                    var loose = new List<Component>();
+                    foreach (var prop in GameApi.AllProps())
+                        if (GameApi.IsLoose(prop) && (prop.transform.position - p.position).sqrMagnitude <= r2)
+                            loose.Add(prop);
+                    while (done < count && loose.Count > 0)
+                    {
+                        int k = UnityEngine.Random.Range(0, loose.Count);
+                        var prop = loose[k];
+                        loose.RemoveAt(k);
+                        if (GameApi.KickLoose(prop, GameRefs.RandomUpDir().normalized * force)) done++;
+                    }
                 }
                 return done;
             }
