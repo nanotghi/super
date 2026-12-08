@@ -12,7 +12,7 @@ namespace ChaosDonation
     {
         public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
         public const string PluginName = "ChaosDonation";
-        public const string PluginVersion = "0.3.7";
+        public const string PluginVersion = "0.3.8";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -139,7 +139,7 @@ namespace ChaosDonation
                 statusStyle.normal.textColor = new Color(0.55f, 1f, 0.6f);
             }
             var line = $"치지직({Donations.RoleName}): {Donations.MyStatus}";
-            if (Donations.Role == "host") line += $"  /  {Donations.PartnerName}: {Donations.PartnerStatus}";
+            if (Donations.Role == "host" || !string.IsNullOrEmpty(Donations.PartnerStatus)) line += $"  /  {Donations.PartnerName}: {Donations.PartnerStatus}";
             float y = Screen.height * Mathf.Clamp01(OverlayY.Value) - 30f;
             var old = statusStyle.normal.textColor;
             statusStyle.normal.textColor = new Color(0f, 0f, 0f, 0.85f);

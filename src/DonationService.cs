@@ -170,6 +170,11 @@ namespace ChaosDonation
                 }
                 else Listen(PartnerChannelId, true);
             }
+            else if (Role == "client" && !IsBlank(PartnerChannelId))
+            {
+                // 참가자도 방장 채널을 들어서 화면에 후원 알림(자막)만 띄움 — 효과 실행은 방장 PC 담당
+                Listen(PartnerChannelId, true);
+            }
         }
 
         private void Listen(string channelId, bool partner)
@@ -283,6 +288,12 @@ namespace ChaosDonation
                     return;
 
                 case "client":
+                    if (partner)
+                    {
+                        // 방장 채널 후원: 효과는 방장 PC 가 실행, 여기는 알림만
+                        SendNotice(isWorld ? rule.Label : $"{rule.Label} ({PartnerName}에게)", $"{d.Nickname}@{PartnerName}");
+                        return;
+                    }
                     if (!isWorld) { Send(rule, d.Nickname, d.Message); return; }
                     Plugin.Log.LogInfo("[ChaosDonation]    ↪ 매장 효과 — 방장 PC 에서 실행됨");
                     SendNotice(rule.Label, d.Nickname);
