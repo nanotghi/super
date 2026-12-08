@@ -12,7 +12,7 @@ namespace ChaosDonation
     {
         public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
         public const string PluginName = "ChaosDonation";
-        public const string PluginVersion = "0.3.4";
+        public const string PluginVersion = "0.3.5";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -85,6 +85,11 @@ namespace ChaosDonation
             {
                 Log.LogError("[ChaosDonation] 명령 서버 시작 실패 (포트 사용 중?): " + e);
             }
+        }
+
+        void OnDestroy()
+        {
+            Log?.LogInfo("[ChaosDonation] 게임이 BepInEx 관리 오브젝트를 지움 → 별도 Runner 로 계속 동작");
         }
 
         // 게임이 BepInEx 관리 오브젝트를 지워도 계속 돌도록 별도 Runner 오브젝트가 호출
@@ -218,23 +223,25 @@ namespace ChaosDonation
 
         void Update()
         {
-            if (P == null) return;
+            // 주의: P 는 Unity 컴포넌트라 게임이 BepInEx 관리 오브젝트를 지우면 'P == null' 이 true 가 됨
+            //       → C# 참조로만 검사해야 계속 동작함 (참가자 PC 에서 효과가 안 되던 원인)
+            if (ReferenceEquals(P, null)) return;
             if (!loggedAlive) { loggedAlive = true; Plugin.Log.LogInfo("[ChaosDonation] Runner 동작 시작"); }
             P.DoUpdate();
         }
 
-        void OnGUI() { P?.DoGUI(); }
+        void OnGUI() { if (!ReferenceEquals(P, null)) P.DoGUI(); }
 
         // 메뉴가 열려 있으면 게임이 커서를 잠가도 매 프레임 다시 풀어 줌
         void LateUpdate()
         {
-            if (P != null && P.TestMenuOpen)
+            if (!ReferenceEquals(P, null) && P.TestMenuOpen)
             {
                 Cursor.lockState = CursorLockMode.None;
                 Cursor.visible = true;
             }
         }
-        void OnApplicationQuit() { P?.Shutdown(); }
+        void OnApplicationQuit() { if (!ReferenceEquals(P, null)) P.Shutdown(); }
     }
 
     public partial class Plugin
