@@ -12,7 +12,7 @@ namespace ChaosDonation
     {
         public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
         public const string PluginName = "ChaosDonation";
-        public const string PluginVersion = "0.3.1";
+        public const string PluginVersion = "0.3.2";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -22,6 +22,9 @@ namespace ChaosDonation
         internal ConfigEntry<string> SpeedKeywords;
         internal ConfigEntry<float> SlowFactor;
         internal ConfigEntry<KeyCode> DumpKey;
+        internal ConfigEntry<KeyCode> TestMenuKey;
+        internal bool TestMenuOpen;
+        Vector2 testMenuScroll;
         internal ConfigEntry<bool> ShowOverlay;
         internal ConfigEntry<float> OverlayY;
 
@@ -34,7 +37,6 @@ namespace ChaosDonation
         internal DonationService Donations;
         float nextReloadCheck;
         GUIStyle statusStyle;
-        bool legacyInputOk = true;
 
         void Awake()
         {
@@ -49,6 +51,8 @@ namespace ChaosDonation
                 "플레이어 스크립트에서 이동속도로 볼 float 변수 이름에 들어가는 단어");
             SlowFactor = Config.Bind("Effects", "SlowFactor", 0.5f,
                 "이동속도 감소 배율 (0.5 = 절반 속도)");
+            TestMenuKey = Config.Bind("Debug", "TestMenuKey", KeyCode.F9,
+                "게임 안 테스트 메뉴를 여닫는 키 (효과/후원을 버튼으로 바로 실행)");
             DumpKey = Config.Bind("Debug", "DumpKey", KeyCode.F8,
                 "게임 구조를 BepInEx/ChaosDonation_dump.txt 로 저장하는 키");
             ShowOverlay = Config.Bind("UI", "ShowOverlay", true,
@@ -107,23 +111,19 @@ namespace ChaosDonation
                 Donations.ReloadIfChanged();
             }
             StatusJson = effects.StatusJson();
-
-            if (legacyInputOk)
-            {
-                try
-                {
-                    if (Input.GetKeyDown(DumpKey.Value)) Dumper.Dump(effects.Refs);
-                }
-                catch (InvalidOperationException)
-                {
-                    legacyInputOk = false;
-                    Log.LogWarning($"[ChaosDonation] 이 게임은 키 입력을 못 읽습니다. 덤프는 브라우저에서 http://127.0.0.1:{Port.Value}/dump 를 여세요.");
-                }
-            }
         }
 
         internal void DoGUI()
         {
+            // 키 입력은 IMGUI 이벤트로 읽음 (게임이 새 Input System 만 써도 동작)
+            var ev = Event.current;
+            if (ev != null && ev.type == EventType.KeyDown)
+            {
+                if (ev.keyCode == TestMenuKey.Value) { SetTestMenu(!TestMenuOpen); ev.Use(); }
+                else if (ev.keyCode == DumpKey.Value) { Pending.Enqueue(new EffectRequest { id = "__dump" }); ev.Use(); }
+            }
+            if (TestMenuOpen) DrawTestMenu();
+
             if (!ShowOverlay.Value) return;
             effects.DrawOverlay(OverlayY.Value);
 
@@ -151,6 +151,65 @@ namespace ChaosDonation
         }
     }
 
+    public partial class Plugin
+    {
+        static readonly (string label, long amount, string message)[] TestDonations =
+        {
+            ("후원 1,000원", 1000, ""), ("후원 3,000원", 3000, ""), ("후원 5,000원 !장난", 5000, "!장난"),
+            ("방해 랜덤박스 3,333원", 3333, ""), ("도움 랜덤박스 2,222원", 2222, ""), ("후원 3,500원 (효과 없음)", 3500, ""),
+        };
+
+        internal void SetTestMenu(bool open)
+        {
+            TestMenuOpen = open;
+            if (!open)
+            {
+                Cursor.lockState = CursorLockMode.Locked;
+                Cursor.visible = false;
+            }
+        }
+
+        void DrawTestMenu()
+        {
+            float w = 460f, h = Mathf.Min(Screen.height - 80f, 760f);
+            var area = new Rect(Screen.width - w - 30f, 60f, w, h);
+            GUI.Box(area, "");
+            GUILayout.BeginArea(new Rect(area.x + 10, area.y + 10, w - 20, h - 20));
+            GUILayout.Label($"<b>ChaosDonation 테스트 메뉴</b>   ({TestMenuKey.Value} 로 닫기)", new GUIStyle(GUI.skin.label) { richText = true, fontSize = 16 });
+            testMenuScroll = GUILayout.BeginScrollView(testMenuScroll);
+
+            GUILayout.Label("■ 효과 바로 실행 (기본 시간)");
+            int col = 0;
+            GUILayout.BeginHorizontal();
+            foreach (var kv in EffectManager.Labels)
+            {
+                if (GUILayout.Button($"{kv.Value}\n<size=11>{kv.Key}</size>", new GUIStyle(GUI.skin.button) { richText = true }, GUILayout.Height(44), GUILayout.Width((w - 50) / 3f)))
+                    Pending.Enqueue(new EffectRequest { id = kv.Key, user = "테스트" });
+                if (++col % 3 == 0) { GUILayout.EndHorizontal(); GUILayout.BeginHorizontal(); }
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(10);
+            GUILayout.Label("■ 후원 흉내 (금액표·랜덤박스·멀티 라우팅 적용)");
+            foreach (var t in TestDonations)
+            {
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("내 채널: " + t.label, GUILayout.Height(30)))
+                    Donations.OnDonation(new Donation { Nickname = "테스트", Amount = t.amount, Message = t.message, IsTest = true, ChannelId = "test" }, false);
+                if (Donations.Role == "host" && GUILayout.Button("상대 채널", GUILayout.Height(30), GUILayout.Width(90)))
+                    Donations.OnDonation(new Donation { Nickname = "테스트", Amount = t.amount, Message = t.message, IsTest = true, ChannelId = "test" }, true);
+                GUILayout.EndHorizontal();
+            }
+
+            GUILayout.Space(10);
+            if (GUILayout.Button("게임 구조 덤프 저장 (F8)", GUILayout.Height(30)))
+                Pending.Enqueue(new EffectRequest { id = "__dump" });
+
+            GUILayout.EndScrollView();
+            GUILayout.EndArea();
+        }
+    }
+
     internal sealed class Runner : MonoBehaviour
     {
         internal Plugin P;
@@ -164,6 +223,16 @@ namespace ChaosDonation
         }
 
         void OnGUI() { P?.DoGUI(); }
+
+        // 메뉴가 열려 있으면 게임이 커서를 잠가도 매 프레임 다시 풀어 줌
+        void LateUpdate()
+        {
+            if (P != null && P.TestMenuOpen)
+            {
+                Cursor.lockState = CursorLockMode.None;
+                Cursor.visible = true;
+            }
+        }
         void OnApplicationQuit() { P?.Shutdown(); }
     }
 

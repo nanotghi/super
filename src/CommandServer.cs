@@ -67,6 +67,8 @@ namespace ChaosDonation
         {
             var req = ctx.Request;
             string path = req.Url.AbsolutePath.TrimEnd('/').ToLowerInvariant();
+            if (path != "/status" && path != "" && path != "/favicon.ico")
+                Plugin.Log.LogInfo($"[ChaosDonation] 요청 받음: {req.HttpMethod} {Uri.UnescapeDataString(req.Url.PathAndQuery)}");
 
             if (req.HttpMethod == "OPTIONS") { Respond(ctx, 204, ""); return; }
 
