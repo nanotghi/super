@@ -123,6 +123,9 @@ namespace ChaosDonation
                 }
                 if (tData != null)
                     PatchPostfix(harmony, AccessTools.Method(tData, "GetSkillLevel", new[] { typeof(string) }), nameof(SkillLevelPostfix));
+                // Player.GetPlayerSpeed 가 JIT 인라인되면 패치가 안 먹을 수 있어서 DataManager 쪽도 같이 패치 (중복 적용은 막음)
+                if (tData != null)
+                    PatchPostfix(harmony, AccessTools.Method(tData, "GetPlayerSpeed", new[] { typeof(bool) }), nameof(DataSpeedPostfix));
 
                 Available = mThrow != null && mTakePlaced != null && pOnShelf != null && fInventory != null;
                 Plugin.Log.LogInfo(Available
@@ -153,7 +156,20 @@ namespace ChaosDonation
             catch (Exception e) { Plugin.Log.LogError($"[ChaosDonation] 패치 실패 {target.Name}: {e.Message}"); }
         }
 
-        static void SpeedPostfix(ref float __result) { __result *= SpeedScale; }
+        public static int SpeedCalls;      // 진단용: 속도 함수가 실제로 불린 횟수
+        static bool dataSpeedApplied;
+        static void DataSpeedPostfix(ref float __result)
+        {
+            SpeedCalls++;
+            __result *= SpeedScale;
+            dataSpeedApplied = true;
+        }
+        static void SpeedPostfix(ref float __result)
+        {
+            SpeedCalls++;
+            if (dataSpeedApplied) { dataSpeedApplied = false; return; } // 이미 DataManager 에서 적용됨
+            __result *= SpeedScale;
+        }
         static void ThrowPostfix(ref float __result) { __result *= ThrowScale; }
 
         static void ThrowHeldPrefix(out Component __state)

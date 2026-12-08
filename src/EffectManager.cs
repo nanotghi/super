@@ -114,9 +114,21 @@ namespace ChaosDonation
                 // 30초 동안 이동속도 절반
                 case "slow":
                     if (GameApi.Available)
+                    {
+                        int calls0 = GameApi.SpeedCalls;
+                        float checkAt = Time.time + 2f;
                         AddTimed(id, label, user, Dur(30), 0.5f,
-                            e => GameApi.SpeedScale = plugin.SlowFactor.Value,
+                            e =>
+                            {
+                                GameApi.SpeedScale = plugin.SlowFactor.Value;
+                                if (checkAt > 0 && Time.time >= checkAt)
+                                {
+                                    checkAt = -1;
+                                    Plugin.Log.LogInfo($"[ChaosDonation] 이동속도 감소 진단: 2초간 속도 함수 호출 {GameApi.SpeedCalls - calls0}회, 배율 {GameApi.SpeedScale} (0회면 게임이 다른 방식으로 이동 중)");
+                                }
+                            },
                             e => GameApi.SpeedScale = 1f);
+                    }
                     else StartSlow(id, label, user, Dur(30));
                     break;
                 // 30초 동안 손이 미끄러워 들고 있는 물건을 종종 놓침
