@@ -12,7 +12,7 @@ namespace ChaosDonation
     {
         public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
         public const string PluginName = "ChaosDonation";
-        public const string PluginVersion = "0.2.0";
+        public const string PluginVersion = "0.3.0";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -56,6 +56,7 @@ namespace ChaosDonation
             OverlayY = Config.Bind("UI", "OverlayTop", 0.25f,
                 "오버레이 세로 위치 (0 = 맨 위, 1 = 맨 아래)");
 
+            GameApi.Init();
             effects = new EffectManager(this);
 
             // 치지직 후원 연결 (예전 Node connector 역할)

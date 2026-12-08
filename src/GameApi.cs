@@ -1,0 +1,358 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using HarmonyLib;
+using UnityEngine;
+using Object = UnityEngine.Object;
+
+namespace ChaosDonation
+{
+    /// <summary>
+    /// Supermarket Chaos 게임 코드(Assembly-CSharp)를 직접 호출하는 연결부.
+    /// 게임 DLL 을 빌드에 참조하지 않기 위해 전부 리플렉션 + Harmony 로 접근합니다.
+    /// (게임 업데이트로 이름이 바뀌면 Available=false 가 되고, EffectManager 는 물리 흉내 방식으로 돌아갑니다)
+    ///
+    /// 분석한 게임 구조 (2026-12 Steam 빌드):
+    ///  - Player              : 로컬 플레이어. inventoryPropObjects(가방, 마지막 = 손에 든 것)
+    ///  - PropObject          : 상품. IsPlacedOnShelf / CurrentShelfSlot / Throw(Vector3)
+    ///  - ShelfSlot           : 진열칸. TryTakePlacedProp(prop, out msg)
+    ///  - Core.EVENT          : TriggerGameInfoChanged(slot) → 정리 진행도 갱신
+    ///  - Core.MULTIPLAYER    : 방장 권한 방식. 방장이 바꾼 뒤 NotifyHostWorldChanged(prop) → 참가자에게 동기화
+    ///  - 게임 스킬 (Player 비공개 함수):
+    ///      10 선반 확인(하이라이트)      ActivateShelfCheckSkill(duration)     + 레벨 "100" 이면 바라보면 자동 진열
+    ///      11 같은 상품 찾기(하이라이트)  ActivateSameProductSearchSkill(dur)   + 레벨 "110" 이면 근처 자동 줍기
+    ///      20 가방 정렬                   SortInventoryBySectionAndProduct()
+    ///      21 자동 진열(던지면 진열)      ActivateAutoShelfPlacementSkill(dur)
+    ///      30 같은 상품 끌어오기          RequestAdditionalSameProducts()
+    /// </summary>
+    internal static class GameApi
+    {
+        public static bool Available { get; private set; }
+
+        // Harmony 패치로 조절하는 값
+        public static float SpeedScale = 1f;      // Player.GetPlayerSpeed 결과 배율
+        public static float ThrowScale = 1f;      // Player.GetThrowForce 결과 배율
+        public static float ForceUpgradeSkillsUntil = -1f; // 이 시간까지 스킬 레벨 100/110 을 1 이상으로
+
+        static Type tPlayer, tProp, tShelf, tSlot, tCore, tPropRuntime, tData;
+        static FieldInfo fCoreInstance, fInventory, fPickupDuration, fAdditionalCoroutine;
+        static PropertyInfo pEvent, pMulti, pPropMgr, pLayoutId, pOnShelf, pCurrentSlot, pIsHost, pIsClient;
+        static MethodInfo mThrow, mTakePlaced, mTriggerGameInfo, mNotifyWorld, mPrepareThrow, mCollectActive, mIsLoose;
+        static MethodInfo mThrowHeld, mShelfCheck, mSameSearch, mAutoPlace, mSortInv, mRequestSame;
+        static MethodInfo mRebuildShelfCands, mCollectShelves, mAutoPlaceOnShelf;
+        static MethodInfo mRefreshPresentation, mRefreshView, mSyncHeld, mMarkTransient;
+
+        static Object cachedPlayer;
+        static readonly HashSet<string> warned = new HashSet<string>();
+
+        // ================= 초기화 =================
+
+        public static void Init()
+        {
+            try
+            {
+                tPlayer = AccessTools.TypeByName("Player");
+                tProp = AccessTools.TypeByName("PropObject");
+                tShelf = AccessTools.TypeByName("Shelf");
+                tSlot = AccessTools.TypeByName("ShelfSlot");
+                tCore = AccessTools.TypeByName("Core");
+                tPropRuntime = AccessTools.TypeByName("PropObjectRuntime");
+                tData = AccessTools.TypeByName("DataManager");
+                if (tPlayer == null || tProp == null || tCore == null || tSlot == null)
+                {
+                    Plugin.Log.LogWarning("[ChaosDonation] 게임 클래스를 찾지 못했습니다 → 물리 흉내 모드로 동작");
+                    return;
+                }
+
+                fCoreInstance = AccessTools.Field(tCore, "Instance");
+                pEvent = AccessTools.Property(tCore, "EVENT");
+                pMulti = AccessTools.Property(tCore, "MULTIPLAYER");
+                pPropMgr = AccessTools.Property(tCore, "PROP");
+
+                pLayoutId = AccessTools.Property(tProp, "LayoutId");
+                pOnShelf = AccessTools.Property(tProp, "IsPlacedOnShelf");
+                pCurrentSlot = AccessTools.Property(tProp, "CurrentShelfSlot");
+                mThrow = AccessTools.Method(tProp, "Throw", new[] { typeof(Vector3) });
+
+                mTakePlaced = AccessTools.Method(tSlot, "TryTakePlacedProp");
+                mTriggerGameInfo = AccessTools.Method(AccessTools.TypeByName("EventManager"), "TriggerGameInfoChanged", new[] { tSlot });
+
+                var tMulti = AccessTools.TypeByName("MultiplayerManager");
+                pIsHost = AccessTools.Property(tMulti, "IsHost");
+                pIsClient = AccessTools.Property(tMulti, "IsClient");
+                mNotifyWorld = AccessTools.Method(tMulti, "NotifyHostWorldChanged");
+                mPrepareThrow = AccessTools.Method(tMulti, "PrepareAuthoritativeThrowCollision");
+
+                mCollectActive = AccessTools.Method(AccessTools.TypeByName("PropObjectManager"), "CollectActiveProps");
+                if (tPropRuntime != null) mIsLoose = AccessTools.Method(tPropRuntime, "IsActiveLooseProp");
+
+                fInventory = AccessTools.Field(tPlayer, "inventoryPropObjects");
+                fPickupDuration = AccessTools.Field(tPlayer, "pickupDuration");
+                fAdditionalCoroutine = AccessTools.Field(tPlayer, "additionalProductRequestCoroutine");
+                mThrowHeld = AccessTools.Method(tPlayer, "ThrowHeldPropObject");
+                mShelfCheck = AccessTools.Method(tPlayer, "ActivateShelfCheckSkill");
+                mSameSearch = AccessTools.Method(tPlayer, "ActivateSameProductSearchSkill");
+                mAutoPlace = AccessTools.Method(tPlayer, "ActivateAutoShelfPlacementSkill");
+                mSortInv = AccessTools.Method(tPlayer, "SortInventoryBySectionAndProduct");
+                mRequestSame = AccessTools.Method(tPlayer, "RequestAdditionalSameProducts");
+                mRebuildShelfCands = AccessTools.Method(tPlayer, "RebuildShelfCheckCandidates");
+                mCollectShelves = AccessTools.Method(tPlayer, "CollectMatchingShelvesForProp");
+                mAutoPlaceOnShelf = AccessTools.Method(tPlayer, "TryAutoPlaceThrownPropObjectOnTouchedShelf");
+                mRefreshPresentation = AccessTools.Method(tPlayer, "RefreshInventoryPresentation");
+                mRefreshView = AccessTools.Method(tPlayer, "RefreshInventoryView");
+                mSyncHeld = AccessTools.Method(tPlayer, "SyncHeldPropObject");
+                mMarkTransient = AccessTools.Method(tPlayer, "MarkPropRegistryTransient");
+
+                var harmony = new Harmony(Plugin.PluginGuid);
+                PatchPostfix(harmony, AccessTools.Method(tPlayer, "GetPlayerSpeed"), nameof(SpeedPostfix));
+                PatchPostfix(harmony, AccessTools.Method(tPlayer, "GetThrowForce"), nameof(ThrowPostfix));
+                if (tData != null)
+                    PatchPostfix(harmony, AccessTools.Method(tData, "GetSkillLevel", new[] { typeof(string) }), nameof(SkillLevelPostfix));
+
+                Available = mThrow != null && mTakePlaced != null && pOnShelf != null && fInventory != null;
+                Plugin.Log.LogInfo(Available
+                    ? "[ChaosDonation] 게임 코드 연결 완료 (게임 함수 모드)"
+                    : "[ChaosDonation] 게임 함수 일부를 찾지 못했습니다 → 물리 흉내 모드로 동작");
+
+                // 개별 함수 점검 결과 (게임 업데이트 후 확인용)
+                var missing = new List<string>();
+                void Check(object o, string n) { if (o == null) missing.Add(n); }
+                Check(mNotifyWorld, "NotifyHostWorldChanged"); Check(mTriggerGameInfo, "TriggerGameInfoChanged");
+                Check(mThrowHeld, "ThrowHeldPropObject"); Check(mShelfCheck, "ActivateShelfCheckSkill");
+                Check(mSameSearch, "ActivateSameProductSearchSkill"); Check(mAutoPlace, "ActivateAutoShelfPlacementSkill");
+                Check(mRequestSame, "RequestAdditionalSameProducts"); Check(mAutoPlaceOnShelf, "TryAutoPlaceThrownPropObjectOnTouchedShelf");
+                Check(mIsLoose, "PropObjectRuntime.IsActiveLooseProp");
+                if (missing.Count > 0) Plugin.Log.LogWarning("[ChaosDonation] 못 찾은 게임 함수: " + string.Join(", ", missing));
+            }
+            catch (Exception e)
+            {
+                Available = false;
+                Plugin.Log.LogError("[ChaosDonation] 게임 코드 연결 실패 → 물리 흉내 모드: " + e);
+            }
+        }
+
+        static void PatchPostfix(Harmony h, MethodInfo target, string postfix)
+        {
+            if (target == null) { Plugin.Log.LogWarning("[ChaosDonation] 패치 대상 없음: " + postfix); return; }
+            try { h.Patch(target, postfix: new HarmonyMethod(typeof(GameApi), postfix)); }
+            catch (Exception e) { Plugin.Log.LogError($"[ChaosDonation] 패치 실패 {target.Name}: {e.Message}"); }
+        }
+
+        static void SpeedPostfix(ref float __result) { __result *= SpeedScale; }
+        static void ThrowPostfix(ref float __result) { __result *= ThrowScale; }
+        static void SkillLevelPostfix(string skillID, ref int __result)
+        {
+            if (__result <= 0 && Time.time < ForceUpgradeSkillsUntil && (skillID == "100" || skillID == "110"))
+                __result = 1;
+        }
+
+        // ================= 공통 =================
+
+        static object Call(MethodInfo m, object target, params object[] args)
+        {
+            if (m == null) return null;
+            try { return m.Invoke(target, args); }
+            catch (Exception e)
+            {
+                var inner = e is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : e;
+                if (warned.Add(m.Name)) Plugin.Log.LogError($"[ChaosDonation] 게임 함수 {m.Name} 오류: {inner}");
+                return null;
+            }
+        }
+
+        static object Core => fCoreInstance?.GetValue(null);
+        static object CoreGet(PropertyInfo p)
+        {
+            if (p == null || Core as Object == null) return null;
+            try { return p.GetValue(null); } catch { return null; }
+        }
+        static object Multi => CoreGet(pMulti) is Object o && o != null ? o : null;
+        static object Events => CoreGet(pEvent) is Object o && o != null ? o : null;
+
+        public static bool IsHost => Multi is object m && pIsHost != null && (bool)pIsHost.GetValue(m);
+        public static bool IsClient => Multi is object m && pIsClient != null && (bool)pIsClient.GetValue(m);
+
+        /// <summary>로컬 플레이어 (멀티의 다른 사람은 RemotePlayerView 라서 Player 는 나 하나)</summary>
+        public static Component Player
+        {
+            get
+            {
+                if (cachedPlayer == null) cachedPlayer = Object.FindObjectOfType(tPlayer);
+                return cachedPlayer as Component;
+            }
+        }
+
+        static IList NewPropList() => (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(tProp));
+        static IList NewShelfList() => (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(tShelf));
+
+        public static Component PropOf(GameObject go) => go != null && tProp != null ? go.GetComponent(tProp) : null;
+
+        public static string LayoutId(Component prop) => pLayoutId?.GetValue(prop) as string ?? prop.name;
+        public static bool IsOnShelf(Component prop) => prop != null && (bool)pOnShelf.GetValue(prop);
+
+        /// <summary>바닥에 굴러다니는(정리 안 된) 상품</summary>
+        public static bool IsLoose(Component prop)
+        {
+            if (prop == null || !prop.gameObject.activeInHierarchy) return false;
+            if (mIsLoose != null) return Call(mIsLoose, null, prop, true) is bool b && b;
+            return !IsOnShelf(prop) && !InInventory(prop);
+        }
+
+        // ================= 상품 목록 =================
+
+        static readonly List<Component> propCache = new List<Component>();
+        static float propCacheTime = -10f;
+
+        public static List<Component> AllProps()
+        {
+            if (Time.unscaledTime - propCacheTime < 1f)
+            {
+                propCache.RemoveAll(p => p == null);
+                return propCache;
+            }
+            propCacheTime = Time.unscaledTime;
+            propCache.Clear();
+
+            var mgr = CoreGet(pPropMgr);
+            if (mgr is Object mo && mo != null && mCollectActive != null)
+            {
+                var list = NewPropList();
+                Call(mCollectActive, mgr, list);
+                foreach (var o in list) if (o is Component c && c != null) propCache.Add(c);
+            }
+            if (propCache.Count == 0)
+                foreach (var o in Object.FindObjectsOfType(tProp)) if (o is Component c) propCache.Add(c);
+            return propCache;
+        }
+
+        public static IList Inventory(Component player = null)
+        {
+            player = player ?? Player;
+            return player != null ? fInventory.GetValue(player) as IList : null;
+        }
+
+        public static bool InInventory(Component prop)
+        {
+            var inv = Inventory();
+            return inv != null && inv.Contains(prop);
+        }
+
+        public static Component HeldProp()
+        {
+            var inv = Inventory();
+            return inv != null && inv.Count > 0 ? inv[inv.Count - 1] as Component : null;
+        }
+
+        // ================= 월드 조작 (싱글/방장에서만 의미 있음) =================
+
+        static void NotifyWorld(Component prop)
+        {
+            var m = Multi;
+            if (m != null) Call(mNotifyWorld, m, prop, 0UL);
+        }
+
+        /// <summary>선반에 진열된 상품을 빼서 던짐 → 진행도 감소 + 멀티 동기화</summary>
+        public static bool ScatterFromShelf(Component prop, Vector3 velocity)
+        {
+            if (prop == null || !IsOnShelf(prop)) return false;
+            var slot = pCurrentSlot.GetValue(prop) as Component;
+            if (slot == null) return false;
+
+            var args = new object[] { prop, null };
+            if (!(Call(mTakePlaced, slot, args) is bool ok) || !ok) return false;
+
+            var m = Multi;
+            if (m != null) Call(mPrepareThrow, m, prop, 0UL);
+            Call(mThrow, prop, velocity);
+            var ev = Events;
+            if (ev != null) Call(mTriggerGameInfo, ev, slot);
+            NotifyWorld(prop);
+            return true;
+        }
+
+        /// <summary>바닥 상품을 다른 위치로 옮김 (동기화 포함)</summary>
+        public static void MoveLoose(Component prop, Vector3 position, Vector3 velocity)
+        {
+            if (prop == null) return;
+            prop.transform.position = position;
+            Call(mThrow, prop, velocity);
+            NotifyWorld(prop);
+        }
+
+        /// <summary>바닥 상품을 맞는 선반에 진열 (게임의 자동 진열 함수 사용)</summary>
+        public static bool PlaceOnCorrectShelf(Component prop)
+        {
+            var player = Player;
+            if (player == null || prop == null || mCollectShelves == null || mAutoPlaceOnShelf == null) return false;
+            Call(mRebuildShelfCands, player, prop);
+            var shelves = NewShelfList();
+            Call(mCollectShelves, player, prop, shelves);
+            foreach (var shelf in shelves)
+                if (Call(mAutoPlaceOnShelf, player, prop, shelf) is bool ok && ok) return true;
+            return false;
+        }
+
+        // ================= 플레이어 조작 (각자 자기 PC) =================
+
+        /// <summary>손에 든 물건을 던짐. scale 로 힘 조절 (0.15 = 툭 떨어뜨림)</summary>
+        public static bool ThrowHeld(float scale)
+        {
+            var player = Player;
+            if (player == null || mThrowHeld == null || HeldProp() == null) return false;
+            float old = ThrowScale;
+            ThrowScale = scale;
+            try { Call(mThrowHeld, player); }
+            finally { ThrowScale = old; }
+            return true;
+        }
+
+        /// <summary>가방(손에 든 것 제외)에서 물건 하나를 떨어뜨림. 참가자 PC 에서는 불가(가방이 방장 관리) → false</summary>
+        public static bool DropFromBag()
+        {
+            var player = Player;
+            var inv = Inventory(player);
+            if (player == null || inv == null || inv.Count < 2 || IsClient) return false;
+
+            int index = UnityEngine.Random.Range(0, inv.Count - 1); // 마지막(손에 든 것) 제외
+            var prop = inv[index] as Component;
+            if (prop == null) return false;
+            inv.RemoveAt(index);
+            Call(mMarkTransient, player, prop);
+
+            var cam = Camera.main;
+            var back = cam != null ? -cam.transform.forward : -player.transform.forward;
+            prop.transform.position = player.transform.position + Vector3.up * 1.0f + back * 0.4f;
+            Call(mThrow, prop, back * 1.5f + Vector3.up * 1f);
+
+            Call(mSyncHeld, player);
+            float dur = fPickupDuration != null ? (float)fPickupDuration.GetValue(player) : 0.2f;
+            Call(mRefreshPresentation, player, dur, null);
+            Call(mRefreshView, player, false, false, true);
+            NotifyWorld(prop);
+            return true;
+        }
+
+        static bool RunOnPlayer(MethodInfo m, params object[] args)
+        {
+            var p = Player;
+            if (p == null || m == null) return false;
+            Call(m, p, args);
+            return true;
+        }
+
+        public static bool ShelfCheckSkill(float duration) => RunOnPlayer(mShelfCheck, duration);
+        public static bool SameProductSearchSkill(float duration) => RunOnPlayer(mSameSearch, duration);
+        public static bool AutoShelfPlacementSkill(float duration) => RunOnPlayer(mAutoPlace, duration);
+        public static bool SortInventorySkill() => RunOnPlayer(mSortInv);
+
+        /// <summary>게임의 "같은 상품 끌어오기" 스킬 (든 물건과 같은 바닥 상품을 가방으로). 실제로 시작됐으면 true</summary>
+        public static bool RequestSameProductsSkill()
+        {
+            var p = Player;
+            if (p == null || mRequestSame == null || HeldProp() == null) return false;
+            Call(mRequestSame, p);
+            return fAdditionalCoroutine == null || fAdditionalCoroutine.GetValue(p) != null;
+        }
+    }
+}

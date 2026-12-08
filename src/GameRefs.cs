@@ -29,6 +29,8 @@ namespace ChaosDonation
             {
                 if (player != null) return player;
 
+                if (GameApi.Available && GameApi.Player != null) { player = GameApi.Player.transform; return player; }
+
                 var cc = UnityEngine.Object.FindObjectOfType<CharacterController>();
                 if (cc != null) { player = cc.transform; return player; }
 
@@ -72,6 +74,14 @@ namespace ChaosDonation
 
             var names = ProductNames();
             var playerRoot = Player;
+
+            if (GameApi.Available)
+            {
+                foreach (var prop in GameApi.AllProps())
+                    if (prop != null) productCache.Add(prop.gameObject);
+                ProductMode = "게임 PropObject";
+                return productCache;
+            }
 
             if (names.Length > 0)
             {

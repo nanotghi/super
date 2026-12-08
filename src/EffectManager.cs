@@ -85,7 +85,7 @@ namespace ChaosDonation
                 return;
             }
 
-            if (NotReady.Contains(id))
+            if (NotReady.Contains(id) && !GameApi.Available)
             {
                 Toast($"{user}님 → {label} (아직 준비 중)");
                 Plugin.Log.LogWarning($"[ChaosDonation] '{label}'은 게임 내부 함수가 필요해서 아직 미구현입니다. F8 덤프를 보내 주세요.");
@@ -104,15 +104,56 @@ namespace ChaosDonation
             switch (id)
             {
                 // 30초 동안 이동속도 절반
-                case "slow": StartSlow(id, label, user, Dur(30)); break;
+                case "slow":
+                    if (GameApi.Available)
+                        AddTimed(id, label, user, Dur(30), 0.5f,
+                            e => GameApi.SpeedScale = plugin.SlowFactor.Value,
+                            e => GameApi.SpeedScale = 1f);
+                    else StartSlow(id, label, user, Dur(30));
+                    break;
                 // 30초 동안 손이 미끄러워 들고 있는 물건을 종종 놓침
-                case "oil_hands": AddTimed(id, label, user, Dur(30), 2f, e => { if (UnityEngine.Random.value < 0.6f) DropHeld(1.5f); }); break;
+                case "oil_hands": AddTimed(id, label, user, Dur(30), 2f, e =>
+                {
+                    if (UnityEngine.Random.value >= 0.6f) return;
+                    if (!GameApi.Available || !GameApi.ThrowHeld(0.15f)) DropHeld(1.5f);
+                }); break;
                 // 30초 동안 가방 속 물건이 무작위로 떨어짐 (임시: 든 물건 낙하)
-                case "leaky_bag": AddTimed(id, label, user, Dur(30), 4f, e => DropHeld(0.5f)); break;
+                case "leaky_bag": AddTimed(id, label, user, Dur(30), 3f, e =>
+                {
+                    if (!GameApi.Available) { DropHeld(0.5f); return; }
+                    // 가방 속 물건(든 것 제외)이 떨어짐. 참가자 PC 는 가방을 방장이 관리해서 든 물건을 대신 떨어뜨림
+                    if (!GameApi.DropFromBag()) GameApi.ThrowHeld(0.15f);
+                }); break;
                 // 선반에 정리된 물건을 최대 20개 바닥에 흩뿌림
                 case "prank": Scatter(15f, Cnt(20), 4f); break;
                 // 든 물건과 같은 물건을 주변으로 끌어옴 (없으면 바닥의 무작위 물건)
-                case "magnet": Magnet(Cnt(10)); break;
+                case "magnet":
+                    // 게임의 '같은 상품 끌어오기' 스킬 → 안 되면(든 것 없음/같은 상품 없음) 바닥 물건을 앞으로
+                    if (!(GameApi.Available && GameApi.RequestSameProductsSkill())) Magnet(Cnt(10));
+                    break;
+                // 바닥 물건 최대 20개를 맞는 선반에 자동 진열 (게임의 자동 진열 함수)
+                case "clean_fairy": CleanFairy(Cnt(20)); break;
+                // 90초: 맞는 선반/같은 상품 하이라이트 + 바라보면 자동 진열 + 근처 같은 상품 자동 줍기 + 가방 정렬
+                case "tidy_helper":
+                {
+                    float d = Dur(90);
+                    GameApi.ForceUpgradeSkillsUntil = Mathf.Max(GameApi.ForceUpgradeSkillsUntil, Time.time + d);
+                    GameApi.SortInventorySkill();
+                    GameApi.ShelfCheckSkill(d);
+                    GameApi.SameProductSearchSkill(d);
+                    AddTimed(id, label, user, d, 9999f, null);
+                    break;
+                }
+                // 45초: 던진 물건이 닿은 선반에 자동 진열 + 바라보면 자동 진열
+                case "autopilot":
+                {
+                    float d = Dur(45);
+                    GameApi.ForceUpgradeSkillsUntil = Mathf.Max(GameApi.ForceUpgradeSkillsUntil, Time.time + d);
+                    GameApi.AutoShelfPlacementSkill(d);
+                    GameApi.ShelfCheckSkill(d);
+                    AddTimed(id, label, user, d, 9999f, null);
+                    break;
+                }
                 // 45초 / 90초 동안 정리를 도와주는 청소 로봇
                 case "robot_vacuum": StartRobots(id, label, user, Dur(45), Cnt(1)); break;
                 case "robot_vacuum_plus": StartRobots(id, label, user, Dur(90), Cnt(2)); break;
@@ -201,6 +242,24 @@ namespace ChaosDonation
         {
             var p = Refs.Player;
             if (p == null) return 0;
+            if (GameApi.Available)
+            {
+                // 선반에 진열된 상품만 → 선반에서 빼서 던짐 (정리 진행도 감소 + 멀티 동기화)
+                var shelved = new List<Component>();
+                float r2 = radius * radius;
+                foreach (var prop in GameApi.AllProps())
+                    if (GameApi.IsOnShelf(prop) && (prop.transform.position - p.position).sqrMagnitude <= r2)
+                        shelved.Add(prop);
+                int done = 0;
+                for (int i = 0; i < count && shelved.Count > 0; i++)
+                {
+                    int k = UnityEngine.Random.Range(0, shelved.Count);
+                    var prop = shelved[k];
+                    shelved.RemoveAt(k);
+                    if (GameApi.ScatterFromShelf(prop, GameRefs.RandomUpDir().normalized * force)) done++;
+                }
+                return done;
+            }
             var list = Refs.ProductsNear(p.position, radius);
             int n = 0;
             for (int i = 0; i < count && list.Count > 0; i++)
@@ -232,6 +291,7 @@ namespace ChaosDonation
         // 바닥에 굴러다니는(= 정리 안 된) 물건: 물리가 켜져 있는 상품
         static bool IsLoose(GameObject go)
         {
+            if (GameApi.Available) return GameApi.IsLoose(GameApi.PropOf(go));
             var rb = go.GetComponent<Rigidbody>();
             return rb != null && !rb.isKinematic;
         }
@@ -258,8 +318,13 @@ namespace ChaosDonation
 
         void BringToPlayer(GameObject go)
         {
-            var rb = GameRefs.EnsurePhysics(go);
             var spot = PileSpot() + new Vector3(UnityEngine.Random.Range(-0.4f, 0.4f), UnityEngine.Random.Range(0f, 0.5f), UnityEngine.Random.Range(-0.4f, 0.4f));
+            if (GameApi.Available)
+            {
+                var prop = GameApi.PropOf(go);
+                if (prop != null) { GameApi.MoveLoose(prop, spot, Vector3.zero); return; }
+            }
+            var rb = GameRefs.EnsurePhysics(go);
             rb.position = spot;
             go.transform.position = spot;
         }
@@ -283,9 +348,34 @@ namespace ChaosDonation
             }
         }
 
+        void CleanFairy(int count)
+        {
+            if (!GameApi.Available) return;
+            var p = Refs.Player;
+            var loose = new List<Component>();
+            foreach (var prop in GameApi.AllProps())
+                if (GameApi.IsLoose(prop)) loose.Add(prop);
+            // 플레이어와 가까운 것부터
+            loose.Sort((a, b) => (a.transform.position - p.position).sqrMagnitude.CompareTo((b.transform.position - p.position).sqrMagnitude));
+            int placed = 0, tries = 0;
+            foreach (var prop in loose)
+            {
+                if (placed >= count || ++tries > 200) break;
+                if (GameApi.PlaceOnCorrectShelf(prop)) placed++;
+            }
+            Plugin.Log.LogInfo($"[ChaosDonation] 청소 요정: {placed}개 정리");
+            if (placed == 0) Toast("청소 요정: 정리할 물건을 못 찾았어요");
+        }
+
         void PickpocketTick(ActiveEffect e)
         {
             var p = Refs.Player;
+            if (GameApi.Available)
+            {
+                // 든 물건을 낚아채 멀리 던짐, 없으면 근처 선반 물건 하나를 훔쳐 던짐
+                if (!GameApi.ThrowHeld(2.2f)) Scatter(4f, 1, 9f);
+                return;
+            }
             var held = Refs.HeldObjects();
             GameObject target = null;
             if (held.Count > 0) { target = held[0]; target.transform.SetParent(null, true); }
@@ -303,7 +393,9 @@ namespace ChaosDonation
         void StartStoreReset(string id, string label, string user, float duration)
         {
             if (active.Exists(a => a.Id == id)) return; // 이미 진행 중이면 무시
-            var all = new List<GameObject>(Refs.Products());
+            var all = new List<GameObject>();
+            foreach (var g in Refs.Products())
+                if (!GameApi.Available || GameApi.IsOnShelf(GameApi.PropOf(g))) all.Add(g);
             // 섞기
             for (int i = all.Count - 1; i > 0; i--)
             {
@@ -319,6 +411,13 @@ namespace ChaosDonation
                     var go = all[all.Count - 1];
                     all.RemoveAt(all.Count - 1);
                     if (go == null || !go.activeInHierarchy) continue;
+                    if (GameApi.Available)
+                    {
+                        // 물건의 비: 선반에서 빼서 위로 튀어 올랐다가 떨어짐
+                        GameApi.ScatterFromShelf(GameApi.PropOf(go),
+                            Vector3.up * UnityEngine.Random.Range(4f, 7f) + FlatRandom() * UnityEngine.Random.Range(0.5f, 2f));
+                        continue;
+                    }
                     // 물건의 비: 위로 띄웠다가 떨어뜨림
                     var rb = GameRefs.EnsurePhysics(go);
                     var up = go.transform.position + Vector3.up * UnityEngine.Random.Range(2f, 4f);
