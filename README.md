@@ -127,4 +127,4 @@ v0.2도 게임 코드를 모르는 상태에서 **Unity 물리**로 상품을 �
 
 브랜치에 push 하면 GitHub Actions 가 빌드합니다. 로컬: `dotnet build src/ChaosDonation.csproj -c Release -p:GameDir="게임 폴더"` (GameDir 을 주면 plugins 로 자동 복사).
 
-인수인계 문서: [docs/HANDOFF.md](docs/HANDOFF.md)
+인수인계 문서: [docs/HANDOFF.md](docs/HANDOFF.md) · 테스트 체크리스트: [docs/TESTING.md](docs/TESTING.md)
