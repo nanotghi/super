@@ -34,6 +34,9 @@ namespace ChaosDonation
         public static float SpeedScale = 1f;      // Player.GetPlayerSpeed 결과 배율
         public static float ThrowScale = 1f;      // Player.GetThrowForce 결과 배율
         public static float ForceUpgradeSkillsUntil = -1f; // 이 시간까지 스킬 레벨 100/110 을 1 이상으로
+        public static float AutopilotUntil = -1f;          // 오토파일럿: 이 시간까지 플레이어가 던진 물건을 맞는 선반에 진열
+        static bool modThrowing;                           // 모드가 일부러 던진 것(기름손 등)은 제외
+        static readonly List<KeyValuePair<Component, float>> autopilotQueue = new List<KeyValuePair<Component, float>>();
 
         static Type tPlayer, tProp, tShelf, tSlot, tCore, tPropRuntime, tData;
         static FieldInfo fCoreInstance, fInventory, fPickupDuration, fAdditionalCoroutine;
@@ -107,6 +110,17 @@ namespace ChaosDonation
                 var harmony = new Harmony(Plugin.PluginGuid);
                 PatchPostfix(harmony, AccessTools.Method(tPlayer, "GetPlayerSpeed"), nameof(SpeedPostfix));
                 PatchPostfix(harmony, AccessTools.Method(tPlayer, "GetThrowForce"), nameof(ThrowPostfix));
+                var mThrowHeldTarget = AccessTools.Method(tPlayer, "ThrowHeldPropObject");
+                if (mThrowHeldTarget != null)
+                {
+                    try
+                    {
+                        harmony.Patch(mThrowHeldTarget,
+                            prefix: new HarmonyMethod(typeof(GameApi), nameof(ThrowHeldPrefix)),
+                            postfix: new HarmonyMethod(typeof(GameApi), nameof(ThrowHeldPostfix)));
+                    }
+                    catch (Exception e) { Plugin.Log.LogWarning("[ChaosDonation] 던지기 패치 실패: " + e.Message); }
+                }
                 if (tData != null)
                     PatchPostfix(harmony, AccessTools.Method(tData, "GetSkillLevel", new[] { typeof(string) }), nameof(SkillLevelPostfix));
 
@@ -141,6 +155,44 @@ namespace ChaosDonation
 
         static void SpeedPostfix(ref float __result) { __result *= SpeedScale; }
         static void ThrowPostfix(ref float __result) { __result *= ThrowScale; }
+
+        static void ThrowHeldPrefix(out Component __state)
+        {
+            __state = null;
+            try { if (!modThrowing && Time.time < AutopilotUntil) __state = HeldProp(); } catch { }
+        }
+
+        static void ThrowHeldPostfix(Component __state)
+        {
+            if (__state == null) return;
+            try
+            {
+                if (!InInventory(__state))
+                    autopilotQueue.Add(new KeyValuePair<Component, float>(__state, Time.time + 0.35f));
+            }
+            catch { }
+        }
+
+        /// <summary>오토파일럿: 던진 물건을 잠깐 날아가게 둔 뒤 맞는 선반으로 진열. 매 틱 호출</summary>
+        public static int ProcessAutopilot()
+        {
+            int placed = 0;
+            for (int i = autopilotQueue.Count - 1; i >= 0; i--)
+            {
+                var kv = autopilotQueue[i];
+                if (kv.Key == null) { autopilotQueue.RemoveAt(i); continue; }
+                if (Time.time < kv.Value) continue;
+                autopilotQueue.RemoveAt(i);
+                try
+                {
+                    if (IsOnShelf(kv.Key) || InInventory(kv.Key)) continue;
+                    if (PlaceOnCorrectShelf(kv.Key)) placed++;
+                    else Plugin.Log.LogInfo("[ChaosDonation] 오토파일럿: 맞는 빈 선반을 못 찾음 → " + kv.Key.name);
+                }
+                catch (Exception e) { Plugin.Log.LogWarning("[ChaosDonation] 오토파일럿 진열 실패: " + e.Message); }
+            }
+            return placed;
+        }
         static void SkillLevelPostfix(string skillID, ref int __result)
         {
             if (__result <= 0 && Time.time < ForceUpgradeSkillsUntil && (skillID == "100" || skillID == "110"))
@@ -302,8 +354,9 @@ namespace ChaosDonation
             if (player == null || mThrowHeld == null || HeldProp() == null) return false;
             float old = ThrowScale;
             ThrowScale = scale;
+            modThrowing = true;
             try { Call(mThrowHeld, player); }
-            finally { ThrowScale = old; }
+            finally { ThrowScale = old; modThrowing = false; }
             return true;
         }
 

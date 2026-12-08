@@ -151,7 +151,9 @@ namespace ChaosDonation
                     GameApi.ForceUpgradeSkillsUntil = Mathf.Max(GameApi.ForceUpgradeSkillsUntil, Time.time + d);
                     GameApi.AutoShelfPlacementSkill(d);
                     GameApi.ShelfCheckSkill(d);
-                    AddTimed(id, label, user, d, 9999f, null);
+                    var ap = AddTimed(id, label, user, d, 0.1f, e => GameApi.ProcessAutopilot(),
+                        e => { GameApi.AutopilotUntil = -1f; GameApi.ProcessAutopilot(); });
+                    GameApi.AutopilotUntil = ap.EndTime;
                     break;
                 }
                 // 45초 / 90초 동안 정리를 도와주는 청소 로봇
