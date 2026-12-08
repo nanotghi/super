@@ -37,7 +37,7 @@ namespace ChaosDonation
         private const int CmdChat = 93101;
         private const int CmdDonation = 93102;
 
-        private const string UserAgent =
+        internal const string UserAgent =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 
         private readonly string _channelId;

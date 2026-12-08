@@ -3,7 +3,10 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using BepInEx;
 
 namespace ChaosDonation
@@ -47,7 +50,8 @@ namespace ChaosDonation
         private readonly List<ChzzkChatClient> _clients = new List<ChzzkChatClient>();
         private DateTime _loadedWrite;
 
-        public string Role = "solo";
+        public string Role = "auto";             // 설정값: auto / solo / host / client
+        public volatile string CurrentRole = "solo"; // 실제 적용 역할 (auto 면 게임 멀티 상태로 매 프레임 판단)
         public string MyChannelId = "";
         public string PartnerChannelId = "";
         public string PartnerName = "상대";
@@ -77,7 +81,7 @@ namespace ChaosDonation
             try
             {
                 var root = MiniJson.Parse(File.ReadAllText(path, Encoding.UTF8));
-                Role = (MiniJson.GetString(root, "role") ?? "solo").Trim().ToLowerInvariant();
+                Role = (MiniJson.GetString(root, "role") ?? "auto").Trim().ToLowerInvariant();
                 MyChannelId = (MiniJson.GetString(root, "chzzkChannelId") ?? "").Trim();
                 PartnerChannelId = (MiniJson.GetString(root, "partnerChannelId") ?? "").Trim();
                 PartnerName = MiniJson.GetString(root, "partnerName") ?? "상대";
@@ -88,11 +92,12 @@ namespace ChaosDonation
                 Rules = rules;
                 _loadedWrite = File.GetLastWriteTimeUtc(path);
 
-                if (Role != "solo" && Role != "host" && Role != "client")
+                if (Role != "auto" && Role != "solo" && Role != "host" && Role != "client")
                 {
-                    Plugin.Log.LogError($"[ChaosDonation] role 은 \"solo\", \"host\", \"client\" 중 하나여야 합니다 (현재 \"{Role}\") → solo 로 동작");
-                    Role = "solo";
+                    Plugin.Log.LogError($"[ChaosDonation] role 은 \"auto\", \"solo\", \"host\", \"client\" 중 하나여야 합니다 (현재 \"{Role}\") → auto 로 동작");
+                    Role = "auto";
                 }
+                if (Role != "auto") CurrentRole = Role;
                 Plugin.Log.LogInfo($"[ChaosDonation] 설정 로드: 역할={RoleName}, 규칙 {Rules.Count}개");
                 return true;
             }
@@ -110,13 +115,15 @@ namespace ChaosDonation
             {
                 var path = ConfigFilePath;
                 if (!File.Exists(path) || File.GetLastWriteTimeUtc(path) == _loadedWrite) return;
-                string role = Role, mine = MyChannelId, partner = PartnerChannelId;
+                string mine = MyChannelId, partner = PartnerChannelId;
                 if (Load())
                 {
-                    if (role != Role || mine != MyChannelId || partner != PartnerChannelId)
-                        Plugin.Log.LogWarning("[ChaosDonation] 역할/채널 변경은 게임을 다시 시작해야 적용됩니다.");
-                    Role = role; MyChannelId = mine; PartnerChannelId = partner;
-                    _plugin.Notice("후원 금액표를 다시 읽었습니다");
+                    if (mine != MyChannelId || partner != PartnerChannelId)
+                    {
+                        Reconnect();
+                        _plugin.Notice("치지직 채널 설정이 바뀌어 다시 연결합니다");
+                    }
+                    else _plugin.Notice("후원 설정을 다시 읽었습니다");
                 }
                 else
                 {
@@ -145,7 +152,108 @@ namespace ChaosDonation
             return r;
         }
 
-        public string RoleName => Role == "host" ? "방장" : Role == "client" ? "참가자" : "혼자 플레이";
+        public string RoleName
+        {
+            get
+            {
+                var r = CurrentRole;
+                var n = r == "host" ? "방장" : r == "client" ? "참가자" : "혼자 플레이";
+                return Role == "auto" ? n + "·자동" : n;
+            }
+        }
+
+        /// <summary>메인 스레드에서 매 프레임 호출: role=auto 면 게임의 멀티 상태로 역할 결정</summary>
+        public void UpdateRole()
+        {
+            if (Role != "auto") { CurrentRole = Role; return; }
+            string r = "solo";
+            try
+            {
+                if (GameApi.Available)
+                {
+                    if (GameApi.IsHost) r = "host";
+                    else if (GameApi.IsClient) r = "client";
+                }
+            }
+            catch { }
+            if (r != CurrentRole)
+            {
+                Plugin.Log.LogInfo($"[ChaosDonation] 역할 자동 변경: {CurrentRole} → {r}");
+                CurrentRole = r;
+            }
+        }
+
+        public bool HasMyChannel => !IsBlank(MyChannelId);
+
+        /// <summary>채널 주소/ID 아무거나 넣으면 32자리 채널 ID 만 뽑아냄 (없으면 null)</summary>
+        public static string ExtractChannelId(string input)
+        {
+            if (string.IsNullOrWhiteSpace(input)) return null;
+            var m = Regex.Match(input, "[0-9a-fA-F]{32}");
+            return m.Success ? m.Value.ToLowerInvariant() : null;
+        }
+
+        /// <summary>연결 끊고 현재 설정으로 다시 연결</summary>
+        public void Reconnect()
+        {
+            Dispose();
+            MyStatus = "";
+            PartnerStatus = "";
+            Start();
+        }
+
+        /// <summary>게임 안 설정 화면에서 저장: 파일의 해당 항목만 바꿔 금액표 등은 그대로 둠</summary>
+        public void SaveSettings(string role, string myId, string partnerId, string partnerName)
+        {
+            var path = ConfigFilePath;
+            var text = File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : DefaultConfig;
+            text = SetJsonString(text, "role", role);
+            text = SetJsonString(text, "chzzkChannelId", string.IsNullOrEmpty(myId) ? "여기에_내_치지직_채널ID" : myId);
+            text = SetJsonString(text, "partnerChannelId", string.IsNullOrEmpty(partnerId) ? "" : partnerId);
+            text = SetJsonString(text, "partnerName", string.IsNullOrWhiteSpace(partnerName) ? "상대" : partnerName.Trim());
+            File.WriteAllText(path, text, new UTF8Encoding(false));
+            Load();
+            Reconnect();
+            Plugin.Log.LogInfo($"[ChaosDonation] 설정 저장: 역할={role}, 내 채널={myId}, 상대 채널={partnerId}");
+        }
+
+        static string SetJsonString(string json, string key, string value)
+        {
+            var esc = MiniJson.Escape(value ?? "");
+            var re = new Regex("(\"" + Regex.Escape(key) + "\"\\s*:\\s*)\"(?:[^\"\\\\]|\\\\.)*\"");
+            if (re.IsMatch(json)) return re.Replace(json, m => m.Groups[1].Value + "\"" + esc + "\"", 1);
+            int brace = json.IndexOf('{');
+            return json.Insert(brace + 1, $"\n  \"{key}\": \"{esc}\",");
+        }
+
+        internal sealed class ChannelInfo { public string Id, Name; public long Followers; public bool Live; }
+
+        /// <summary>치지직 채널 이름으로 검색 (백그라운드 스레드)</summary>
+        public static async Task<List<ChannelInfo>> SearchChannels(string keyword)
+        {
+            var result = new List<ChannelInfo>();
+            using var http = new HttpClient();
+            http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", ChzzkChatClient.UserAgent);
+            http.Timeout = TimeSpan.FromSeconds(10);
+            var json = await http.GetStringAsync(
+                "https://api.chzzk.naver.com/service/v1/search/channels?keyword=" + Uri.EscapeDataString(keyword) + "&offset=0&size=8").ConfigureAwait(false);
+            var data = MiniJson.Get(MiniJson.Get(MiniJson.Parse(json), "content"), "data") as List<object>;
+            if (data == null) return result;
+            foreach (var item in data)
+            {
+                var ch = MiniJson.Get(item, "channel") ?? item;
+                var id = MiniJson.GetString(ch, "channelId");
+                if (string.IsNullOrEmpty(id)) continue;
+                result.Add(new ChannelInfo
+                {
+                    Id = id,
+                    Name = MiniJson.GetString(ch, "channelName") ?? id,
+                    Followers = MiniJson.GetLong(ch, "followerCount"),
+                    Live = MiniJson.Get(ch, "openLive") is bool b && b,
+                });
+            }
+            return result;
+        }
 
         private static bool IsBlank(string id) => string.IsNullOrWhiteSpace(id) || id.Contains("여기에");
 
@@ -161,20 +269,10 @@ namespace ChaosDonation
             }
             Listen(MyChannelId, false);
 
-            if (Role == "host")
-            {
-                if (IsBlank(PartnerChannelId))
-                {
-                    PartnerStatus = "상대 채널 ID 미설정";
-                    Plugin.Log.LogWarning("[ChaosDonation] 방장(host)은 partnerChannelId 에 상대 치지직 채널 ID 를 넣어야 합니다.");
-                }
-                else Listen(PartnerChannelId, true);
-            }
-            else if (Role == "client" && !IsBlank(PartnerChannelId))
-            {
-                // 참가자도 방장 채널을 들어서 화면에 후원 알림(자막)만 띄움 — 효과 실행은 방장 PC 담당
-                Listen(PartnerChannelId, true);
-            }
+            // 상대 채널: 방장이면 매장 효과 실행, 참가자/혼자면 알림(자막)만
+            if (!IsBlank(PartnerChannelId)) Listen(PartnerChannelId, true);
+            else if (Role == "host")
+                Plugin.Log.LogWarning("[ChaosDonation] 방장은 상대 치지직 채널도 넣어야 상대 채널 후원을 받을 수 있습니다.");
         }
 
         private void Listen(string channelId, bool partner)
@@ -277,7 +375,7 @@ namespace ChaosDonation
             Plugin.Log.LogInfo($"[ChaosDonation]    → {rule.Label} ({rule.Effect})");
             bool isWorld = WorldEffects.Contains(rule.Effect);
 
-            switch (Role)
+            switch (CurrentRole)
             {
                 case "host":
                     if (!partner) { Send(rule, d.Nickname, d.Message); return; }
@@ -300,6 +398,12 @@ namespace ChaosDonation
                     return;
 
                 default:
+                    if (partner)
+                    {
+                        // 멀티가 아닐 때 상대 채널 후원: 알림만
+                        SendNotice(rule.Label + $" ({PartnerName} 채널)", d.Nickname);
+                        return;
+                    }
                     Send(rule, d.Nickname, d.Message);
                     return;
             }
@@ -342,9 +446,9 @@ namespace ChaosDonation
         // ================= 기본 설정 파일 =================
 
         private const string DefaultConfig = @"{
-  ""role"": ""solo"",
+  ""role"": ""auto"",
   ""chzzkChannelId"": ""여기에_내_치지직_채널ID"",
-  ""partnerChannelId"": ""여기에_상대_치지직_채널ID"",
+  ""partnerChannelId"": ,
   ""partnerName"": ""상대"",
   ""rules"": [
     { ""amount"": 1000,  ""keyword"": ""!속도"",     ""effect"": ""slow"",              ""label"": ""이동속도 감소"", ""duration"": 30 },
