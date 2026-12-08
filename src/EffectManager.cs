@@ -521,6 +521,7 @@ namespace ChaosDonation
             public GameObject Go;
             public Vector3 Dir;
             public float TurnAt;
+            public float NextPick;
         }
 
         void StartRobots(string id, string label, string user, float duration, int count)
@@ -615,11 +616,17 @@ namespace ChaosDonation
 
             // 청소 로봇: 바닥에 굴러다니는 물건을 주워 플레이어 앞으로 모아 줌
             // (정리 = 선반에 꽂기는 게임 함수가 필요해서 2단계에서)
-            foreach (var go in Refs.ProductsNear(next, 1.0f))
+            // 로봇 한 대당 0.4초에 1개씩만 (한꺼번에 옮기면 렉 + 멀티 동기화 폭주)
+            if (Time.time >= b.NextPick)
             {
-                if (!IsLoose(go)) continue;
-                if (p != null && (go.transform.position - p.position).sqrMagnitude < 2.5f * 2.5f) continue; // 이미 모아 둔 것
-                BringToPlayer(go);
+                foreach (var go in Refs.ProductsNear(next, 1.0f))
+                {
+                    if (!IsLoose(go)) continue;
+                    if (p != null && (go.transform.position - p.position).sqrMagnitude < 2.5f * 2.5f) continue; // 이미 모아 둔 것
+                    BringToPlayer(go);
+                    b.NextPick = Time.time + 0.4f;
+                    break;
+                }
             }
 
             // 근처에 줍을 게 없으면 가장 가까운 바닥 물건 쪽으로 이동

@@ -298,10 +298,37 @@ namespace ChaosDonation
 
         // ================= 월드 조작 (싱글/방장에서만 의미 있음) =================
 
+        // 멀티 동기화는 한꺼번에 많이 보내면 Steam P2P 가 막힘(핑 폭증, TransportUnavailable)
+        // → 대기열에 모아 두고 초당 NotifyPerSecond 개까지만 전송 (같은 물건은 한 번만)
+        public static float NotifyPerSecond = 20f;
+        static readonly List<Component> notifyQueue = new List<Component>();
+        static readonly HashSet<Component> notifySet = new HashSet<Component>();
+        static float notifyBudget;
+
         static void NotifyWorld(Component prop)
         {
+            if (prop == null || Multi == null) return;
+            if (notifySet.Add(prop)) notifyQueue.Add(prop);
+        }
+
+        public static int PendingSyncCount => notifyQueue.Count;
+
+        /// <summary>매 프레임 호출: 대기 중인 동기화를 조금씩 보냄</summary>
+        public static void FlushNotify()
+        {
+            if (notifyQueue.Count == 0) { notifyBudget = 0f; return; }
             var m = Multi;
-            if (m != null) Call(mNotifyWorld, m, prop, 0UL);
+            if (m == null) { notifyQueue.Clear(); notifySet.Clear(); return; }
+            notifyBudget = Mathf.Min(notifyBudget + NotifyPerSecond * Time.unscaledDeltaTime, 3f);
+            while (notifyBudget >= 1f && notifyQueue.Count > 0)
+            {
+                var prop = notifyQueue[0];
+                notifyQueue.RemoveAt(0);
+                notifySet.Remove(prop);
+                if (prop == null) continue;
+                notifyBudget -= 1f;
+                try { Call(mNotifyWorld, m, prop, 0UL); } catch { }
+            }
         }
 
         /// <summary>선반에 진열된 상품을 빼서 던짐 → 진행도 감소 + 멀티 동기화</summary>
