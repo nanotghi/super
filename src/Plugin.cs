@@ -2,161 +2,157 @@ using System;
 using System.Collections.Concurrent;
 using BepInEx;
 using BepInEx.Configuration;
+using BepInEx.Logging;
 using UnityEngine;
 
-namespace SupermarketChaosChzzk
+namespace ChaosDonation
 {
-    internal sealed class PluginSettings
+    [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
+    public partial class Plugin : BaseUnityPlugin
     {
-        public ConfigEntry<string> ChannelId;
-        public ConfigEntry<string> Rules;
-        public ConfigEntry<bool> ShowStatus;
-        public ConfigEntry<bool> TestHotkeys;
-        public ConfigEntry<float> AlertDuration;
-        public ConfigEntry<bool> DumpTypes;
+        public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
+        public const string PluginName = "ChaosDonation";
+        public const string PluginVersion = "0.2.0";
 
-        public ConfigEntry<float> ShakeDuration, ShakeIntensity;
-        public ConfigEntry<float> ExplodeForce, ExplodeRadius;
-        public ConfigEntry<float> LowGravityDuration, LowGravityScale;
-        public ConfigEntry<float> SlowMoDuration, SlowMoScale;
-        public ConfigEntry<float> FlipDuration;
+        internal static ManualLogSource Log;
+        internal static Plugin Instance;
 
-        public PluginSettings(ConfigFile c)
+        internal ConfigEntry<int> Port;
+        internal ConfigEntry<string> ProductTypes;
+        internal ConfigEntry<string> SpeedKeywords;
+        internal ConfigEntry<float> SlowFactor;
+        internal ConfigEntry<KeyCode> DumpKey;
+        internal ConfigEntry<bool> ShowOverlay;
+        internal ConfigEntry<float> OverlayY;
+
+        // 백그라운드(HTTP) 스레드 → 메인 스레드로 넘기는 대기열
+        internal readonly ConcurrentQueue<EffectRequest> Pending = new ConcurrentQueue<EffectRequest>();
+        internal volatile string StatusJson = "{\"ok\":true}";
+
+        CommandServer server;
+        EffectManager effects;
+        internal DonationService Donations;
+        float nextReloadCheck;
+        GUIStyle statusStyle;
+        bool legacyInputOk = true;
+
+        void Awake()
         {
-            ChannelId = c.Bind("Chzzk", "ChannelId", "",
-                "치지직 채널 ID (https://chzzk.naver.com/<여기 32자리>)");
-            Rules = c.Bind("Chzzk", "Rules",
-                "1000=Shake | 5000=Explode | 10000=LowGravity+Explode | 30000=Flip+SlowMo",
-                "후원 금액별 효과. '최소금액=효과+효과 | ...' 형식. 후원액 이하의 가장 큰 기준이 적용됩니다.\n" +
-                "사용 가능 효과: Shake, Explode, LowGravity, SlowMo, Flip, Alert(알림만)");
-            ShowStatus = c.Bind("General", "ShowStatus", true, "화면 좌상단에 치지직 연결 상태 표시");
-            TestHotkeys = c.Bind("General", "TestHotkeys", true,
-                "F8/F9/F10/F11 로 1천/5천/1만/3만원 가짜 후원 테스트");
-            AlertDuration = c.Bind("General", "AlertDuration", 5f, "후원 알림 표시 시간(초)");
-            DumpTypes = c.Bind("Debug", "DumpTypes", true,
-                "게임 시작 시 BepInEx/ChzzkDump/types.txt 에 게임 클래스 목록 저장 (게임 전용 효과 개발용). F7 = 현재 씬 덤프");
+            Instance = this;
+            Log = Logger;
 
-            ShakeDuration = c.Bind("Effect.Shake", "Duration", 3f, "초");
-            ShakeIntensity = c.Bind("Effect.Shake", "Intensity", 0.15f, "흔들림 세기(미터)");
-            ExplodeForce = c.Bind("Effect.Explode", "Force", 8f, "폭발 속도 변화량");
-            ExplodeRadius = c.Bind("Effect.Explode", "Radius", 8f, "폭발 반경(미터)");
-            LowGravityDuration = c.Bind("Effect.LowGravity", "Duration", 20f, "초");
-            LowGravityScale = c.Bind("Effect.LowGravity", "Scale", 0.15f, "중력 배율");
-            SlowMoDuration = c.Bind("Effect.SlowMo", "Duration", 10f, "초(실제 시간)");
-            SlowMoScale = c.Bind("Effect.SlowMo", "Scale", 0.4f, "시간 배율");
-            FlipDuration = c.Bind("Effect.Flip", "Duration", 10f, "초");
-        }
-    }
+            Port = Config.Bind("Server", "Port", 8765,
+                "후원 연결 프로그램이 명령을 보내는 로컬 포트");
+            ProductTypes = Config.Bind("Game", "ProductComponentNames", "",
+                "상품 오브젝트에 붙은 컴포넌트 이름 (쉼표로 구분). 비워 두면 '작은 물리 물체'를 상품으로 봅니다. F8 덤프에서 찾은 이름을 넣으면 정확해집니다.");
+            SpeedKeywords = Config.Bind("Game", "SpeedFieldKeywords", "speed,walk,run,sprint,move",
+                "플레이어 스크립트에서 이동속도로 볼 float 변수 이름에 들어가는 단어");
+            SlowFactor = Config.Bind("Effects", "SlowFactor", 0.5f,
+                "이동속도 감소 배율 (0.5 = 절반 속도)");
+            DumpKey = Config.Bind("Debug", "DumpKey", KeyCode.F8,
+                "게임 구조를 BepInEx/ChaosDonation_dump.txt 로 저장하는 키");
+            ShowOverlay = Config.Bind("UI", "ShowOverlay", true,
+                "화면에 후원 알림/남은 시간 표시");
+            OverlayY = Config.Bind("UI", "OverlayTop", 0.25f,
+                "오버레이 세로 위치 (0 = 맨 위, 1 = 맨 아래)");
 
-    [BepInPlugin(Guid, Name, Version)]
-    public sealed class Plugin : BaseUnityPlugin
-    {
-        public const string Guid = "com.nanotghi.supermarketchaos.chzzk";
-        public const string Name = "Supermarket Chaos Chzzk";
-        public const string Version = "0.1.0";
+            effects = new EffectManager(this);
 
-        private PluginSettings _settings;
-        private DonationRules _rules;
-        private ChzzkChatClient _client;
-        private ChaosEffects _effects;
-        private readonly ConcurrentQueue<Action> _mainThread = new ConcurrentQueue<Action>();
-        private bool _hotkeysBroken;
+            // 치지직 후원 연결 (예전 Node connector 역할)
+            Donations = new DonationService(this);
+            Donations.Load();
+            Log.LogInfo("[ChaosDonation] 금액표\n" + Donations.Describe());
+            Donations.Start();
 
-        private void Awake()
-        {
-            _settings = new PluginSettings(Config);
-            ReloadRules();
-            _settings.Rules.SettingChanged += (_, __) => ReloadRules();
-
-            // 씬 전환에도 유지되는 별도 오브젝트에 효과 컴포넌트 부착
-            var go = new GameObject("ChzzkChaosEffects");
-            DontDestroyOnLoad(go);
-            go.hideFlags = HideFlags.HideAndDontSave;
-            _effects = go.AddComponent<ChaosEffects>();
-            _effects.Log = Logger;
-            _effects.Settings = _settings;
-
-            var channelId = _settings.ChannelId.Value?.Trim();
-            if (string.IsNullOrEmpty(channelId))
+            server = new CommandServer(this);
+            try
             {
-                _effects.Status = "채널 ID 미설정 (BepInEx/config 확인)";
-                Logger.LogWarning("ChannelId 가 비어 있습니다. BepInEx/config/" + Guid + ".cfg 에 입력하세요.");
+                server.Start(Port.Value);
+                Log.LogInfo($"[ChaosDonation] 명령 서버 시작: http://127.0.0.1:{Port.Value}/");
             }
-            else
+            catch (Exception e)
             {
-                _client = new ChzzkChatClient(channelId);
-                _client.Log += msg => _mainThread.Enqueue(() => Logger.LogInfo(msg));
-                _client.StatusChanged += s => _mainThread.Enqueue(() => _effects.Status = s);
-                _client.DonationReceived += d => _mainThread.Enqueue(() => HandleDonation(d));
-                _client.Start();
-            }
-
-            if (_settings.DumpTypes.Value) GameDumper.DumpTypes(Logger);
-
-            Logger.LogInfo($"{Name} {Version} 로드 완료");
-        }
-
-        private void ReloadRules()
-        {
-            _rules = DonationRules.Parse(_settings.Rules.Value, w => Logger.LogWarning(w));
-            foreach (var r in _rules.Rules)
-                Logger.LogInfo($"규칙: {r.MinAmount:N0}원 이상 → {string.Join(" + ", r.Effects)}");
-        }
-
-        private void HandleDonation(Donation d)
-        {
-            var effects = _rules.Match(d.Amount);
-            Logger.LogInfo($"후원: {d} → {(effects.Length == 0 ? "(효과 없음)" : string.Join(" + ", effects))}");
-
-            var msg = string.IsNullOrEmpty(d.Message) ? "" : "\n" + d.Message;
-            _effects.ShowAlert($"<b>{d.Nickname}</b> 님 {d.Amount:N0}원 후원!{msg}");
-
-            foreach (var e in effects)
-            {
-                try { _effects.Trigger(e); }
-                catch (Exception ex) { Logger.LogError($"효과 '{e}' 실행 실패: {ex}"); }
+                Log.LogError("[ChaosDonation] 명령 서버 시작 실패 (포트 사용 중?): " + e);
             }
         }
 
-        private void Update()
+        void Update()
         {
-            while (_mainThread.TryDequeue(out var a))
-            {
-                try { a(); }
-                catch (Exception ex) { Logger.LogError(ex); }
-            }
-
-            if (_settings.TestHotkeys.Value && !_hotkeysBroken)
+            while (Pending.TryDequeue(out var req))
             {
                 try
                 {
-                    if (Input.GetKeyDown(KeyCode.F8)) FakeDonation(1000);
-                    if (Input.GetKeyDown(KeyCode.F9)) FakeDonation(5000);
-                    if (Input.GetKeyDown(KeyCode.F10)) FakeDonation(10000);
-                    if (Input.GetKeyDown(KeyCode.F11)) FakeDonation(30000);
-                    if (Input.GetKeyDown(KeyCode.F7) && _settings.DumpTypes.Value)
-                    {
-                        var path = GameDumper.DumpScene(Logger);
-                        if (path != null) _effects.ShowAlert("씬 덤프 저장됨\n" + System.IO.Path.GetFileName(path));
-                    }
+                    if (req.id == "__dump") Dumper.Dump(effects.Refs);
+                    else effects.Start(req);
+                }
+                catch (Exception e)
+                {
+                    Log.LogError($"[ChaosDonation] 효과 '{req.id}' 실행 오류: {e}");
+                }
+            }
+
+            effects.Tick();
+
+            if (Time.unscaledTime >= nextReloadCheck)
+            {
+                nextReloadCheck = Time.unscaledTime + 2f;
+                Donations.ReloadIfChanged();
+            }
+            StatusJson = effects.StatusJson();
+
+            if (legacyInputOk)
+            {
+                try
+                {
+                    if (Input.GetKeyDown(DumpKey.Value)) Dumper.Dump(effects.Refs);
                 }
                 catch (InvalidOperationException)
                 {
-                    // 게임이 새 Input System 만 쓰는 경우 구형 Input 사용 불가
-                    _hotkeysBroken = true;
-                    Logger.LogWarning("이 게임에서는 테스트 단축키(구형 Input)를 사용할 수 없습니다.");
+                    legacyInputOk = false;
+                    Log.LogWarning($"[ChaosDonation] 이 게임은 키 입력을 못 읽습니다. 덤프는 브라우저에서 http://127.0.0.1:{Port.Value}/dump 를 여세요.");
                 }
             }
         }
 
-        private void FakeDonation(long amount)
+        void OnGUI()
         {
-            HandleDonation(new Donation { Nickname = "테스트", Amount = amount, Message = "테스트 후원입니다", IsTest = true });
+            if (!ShowOverlay.Value) return;
+            effects.DrawOverlay(OverlayY.Value);
+
+            if (statusStyle == null)
+            {
+                statusStyle = new GUIStyle(GUI.skin.label) { fontSize = 14 };
+                statusStyle.normal.textColor = new Color(1f, 1f, 1f, 0.75f);
+            }
+            var line = $"치지직({Donations.RoleName}): {Donations.MyStatus}";
+            if (Donations.Role == "host") line += $"  /  {Donations.PartnerName}: {Donations.PartnerStatus}";
+            GUI.Label(new Rect(10, 6, 900, 22), line, statusStyle);
         }
 
-        private void OnDestroy()
+        void OnDestroy()
         {
-            _client?.Dispose();
+            server?.Stop();
+            Donations?.Dispose();
+            effects?.StopAll();
         }
+    }
+
+    public partial class Plugin
+    {
+        /// <summary>화면에 알림만 표시 (아무 스레드에서나 호출 가능)</summary>
+        internal void Notice(string text)
+        {
+            Pending.Enqueue(new EffectRequest { id = "notice", user = "알림", message = text });
+        }
+    }
+
+    [Serializable]
+    public class EffectRequest
+    {
+        public string id;
+        public float duration;
+        public int count;
+        public string user;
+        public string message;
     }
 }

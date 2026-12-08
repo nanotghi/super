@@ -7,7 +7,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace SupermarketChaosChzzk
+namespace ChaosDonation
 {
     public sealed class Donation
     {
@@ -15,6 +15,9 @@ namespace SupermarketChaosChzzk
         public long Amount;
         public string Message;
         public string Type; // CHAT / VIDEO / MISSION ...
+        public string Uid;
+        public string MsgTime;
+        public string ChannelId;
         public bool IsTest;
 
         public override string ToString() => $"{Nickname} {Amount:N0}원 \"{Message}\"";
@@ -180,15 +183,28 @@ namespace SupermarketChaosChzzk
                     break;
                 case CmdDonation:
                 case CmdChat: // 일부 후원은 일반 채팅 명령으로도 내려옴 → payAmount 로 판별
-                    if (MiniJson.Get(root, "bdy") is List<object> list)
+                    var bdy = MiniJson.Get(root, "bdy");
+                    if (bdy is List<object> list)
+                    {
                         foreach (var item in list)
-                            TryEmitDonation(item);
+                            TryEmitDonation(item, cmd == CmdChat);
+                    }
+                    else if (bdy is Dictionary<string, object>)
+                    {
+                        TryEmitDonation(bdy, cmd == CmdChat);
+                    }
                     break;
             }
         }
 
-        private void TryEmitDonation(object item)
+        private void TryEmitDonation(object item, bool fromChatCmd)
         {
+            if (fromChatCmd)
+            {
+                // 일반 채팅 명령(93101)으로 온 것은 후원 타입(10)만
+                long typeCode = MiniJson.GetLong(item, "msgTypeCode", MiniJson.GetLong(item, "messageTypeCode", -1));
+                if (typeCode != 10) return;
+            }
             var extras = ParseNested(MiniJson.Get(item, "extras"));
             long amount = MiniJson.GetLong(extras, "payAmount");
             if (amount <= 0) return;
@@ -203,6 +219,9 @@ namespace SupermarketChaosChzzk
                 Amount = amount,
                 Message = MiniJson.GetString(item, "msg") ?? MiniJson.GetString(item, "content") ?? "",
                 Type = MiniJson.GetString(extras, "donationType") ?? "CHAT",
+                Uid = MiniJson.GetString(item, "uid"),
+                MsgTime = MiniJson.GetString(item, "msgTime") ?? MiniJson.GetString(item, "ctime") ?? "",
+                ChannelId = _channelId,
             };
             DonationReceived?.Invoke(donation);
         }

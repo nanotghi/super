@@ -1,0 +1,598 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Text;
+using UnityEngine;
+
+namespace ChaosDonation
+{
+    internal class ActiveEffect
+    {
+        public string Id;
+        public string Label;
+        public string User;
+        public float EndTime;
+        public float NextTick;
+        public float Interval;
+        public Action<ActiveEffect> OnTick;
+        public Action<ActiveEffect> OnEnd;
+        public object State;
+    }
+
+    internal class EffectManager
+    {
+        // 효과 ID → 화면 이름 (스크린샷 메뉴 기준)
+        public static readonly Dictionary<string, string> Labels = new Dictionary<string, string>
+        {
+            // 도움
+            ["magnet"] = "자석",
+            ["clean_fairy"] = "청소 요정",
+            ["tidy_helper"] = "정리 보조+",
+            ["autopilot"] = "오토파일럿",
+            // 방해
+            ["oil_hands"] = "기름손",
+            ["leaky_bag"] = "구멍난 가방",
+            ["prank"] = "나쁜 장난",
+            ["slow"] = "이동속도 감소",
+            // 로봇청소기
+            ["robot_vacuum"] = "로봇청소기",
+            ["robot_vacuum_plus"] = "로봇청소기+",
+            // 진상
+            ["villain_pro"] = "숙련된 진상",
+            ["pickpocket"] = "소매치기",
+            ["villain"] = "빌런",
+            // 난장판
+            ["chaos"] = "진상 무리",
+            ["chaos_plus"] = "진상 무리+",
+            // 초기화
+            ["store_reset"] = "매장 초기화",
+        };
+
+        // 게임 내부 함수가 필요한 효과 (덤프 분석 후 2단계에서 구현)
+        static readonly HashSet<string> NotReady = new HashSet<string>
+        {
+            "clean_fairy", "tidy_helper", "autopilot"
+        };
+
+        readonly Plugin plugin;
+        public readonly GameRefs Refs;
+        readonly List<ActiveEffect> active = new List<ActiveEffect>();
+        readonly List<KeyValuePair<string, float>> toasts = new List<KeyValuePair<string, float>>();
+        GUIStyle style;
+
+        public EffectManager(Plugin p)
+        {
+            plugin = p;
+            Refs = new GameRefs(p);
+        }
+
+        // ================= 시작 =================
+
+        public void Start(EffectRequest r)
+        {
+            string id = r.id.Trim().ToLowerInvariant();
+            string label = Labels.TryGetValue(id, out var l) ? l : id;
+            string user = string.IsNullOrEmpty(r.user) ? "익명" : r.user;
+            float Dur(float def) => r.duration > 0 ? r.duration : def;
+            int Cnt(int def) => r.count > 0 ? r.count : def;
+
+            Plugin.Log.LogInfo($"[ChaosDonation] {user} → {label} ({id})");
+
+            // 다른 PC에서 실행되는 효과의 알림만 표시 (멀티)
+            if (id == "notice")
+            {
+                Toast(r.user == "알림" ? r.message : $"{user}님 → {r.message}");
+                return;
+            }
+
+            if (NotReady.Contains(id))
+            {
+                Toast($"{user}님 → {label} (아직 준비 중)");
+                Plugin.Log.LogWarning($"[ChaosDonation] '{label}'은 게임 내부 함수가 필요해서 아직 미구현입니다. F8 덤프를 보내 주세요.");
+                return;
+            }
+
+            if (Refs.Player == null)
+            {
+                Toast($"{user}님 → {label} (플레이어를 못 찾음)");
+                return;
+            }
+
+            Toast($"{user}님 → {label}!");
+
+            // 기본값은 플레이스쿼드 효과 설명 기준
+            switch (id)
+            {
+                // 30초 동안 이동속도 절반
+                case "slow": StartSlow(id, label, user, Dur(30)); break;
+                // 30초 동안 손이 미끄러워 들고 있는 물건을 종종 놓침
+                case "oil_hands": AddTimed(id, label, user, Dur(30), 2f, e => { if (UnityEngine.Random.value < 0.6f) DropHeld(1.5f); }); break;
+                // 30초 동안 가방 속 물건이 무작위로 떨어짐 (임시: 든 물건 낙하)
+                case "leaky_bag": AddTimed(id, label, user, Dur(30), 4f, e => DropHeld(0.5f)); break;
+                // 선반에 정리된 물건을 최대 20개 바닥에 흩뿌림
+                case "prank": Scatter(15f, Cnt(20), 4f); break;
+                // 든 물건과 같은 물건을 주변으로 끌어옴 (없으면 바닥의 무작위 물건)
+                case "magnet": Magnet(Cnt(10)); break;
+                // 45초 / 90초 동안 정리를 도와주는 청소 로봇
+                case "robot_vacuum": StartRobots(id, label, user, Dur(45), Cnt(1)); break;
+                case "robot_vacuum_plus": StartRobots(id, label, user, Dur(90), Cnt(2)); break;
+                // 30초 동안 숙련된 진상 듀오
+                case "villain_pro": AddTimed(id, label, user, Dur(30), 1.5f, e => Scatter(8f, 2, 3.5f)); break;
+                // 45초 동안 따라다니며 물건을 훔쳐 달아나는 소매치기
+                case "pickpocket": AddTimed(id, label, user, Dur(45), 4f, PickpocketTick); break;
+                // 45초 동안 정리한 물건을 바닥에 흩뿌리는 진상
+                case "villain": AddTimed(id, label, user, Dur(45), 1.5f, e => Scatter(12f, 2, 4f)); break;
+                // 30초 / 45초 동안 진상 무리가 매장을 헤집음
+                case "chaos": AddTimed(id, label, user, Dur(30), 1f, e => Scatter(25f, 3, 5f)); break;
+                case "chaos_plus": AddTimed(id, label, user, Dur(45), 0.6f, e => Scatter(40f, 4, 6f)); break;
+                // 15초 동안 물건의 비 → 진열된 물건이 모두 바닥으로
+                case "store_reset": StartStoreReset(id, label, user, Dur(15)); break;
+                default:
+                    Toast($"알 수 없는 효과: {id}");
+                    Plugin.Log.LogWarning($"[ChaosDonation] 알 수 없는 효과 ID: {id}");
+                    break;
+            }
+        }
+
+        ActiveEffect AddTimed(string id, string label, string user, float duration, float interval,
+                              Action<ActiveEffect> tick, Action<ActiveEffect> end = null)
+        {
+            var existing = active.Find(a => a.Id == id);
+            if (existing != null)
+            {
+                existing.EndTime += duration; // 같은 효과가 또 오면 시간 연장
+                existing.User = user;
+                return existing;
+            }
+            var e = new ActiveEffect
+            {
+                Id = id, Label = label, User = user,
+                EndTime = Time.time + duration,
+                NextTick = Time.time,
+                Interval = interval,
+                OnTick = tick, OnEnd = end
+            };
+            active.Add(e);
+            return e;
+        }
+
+        // ================= 매 프레임 =================
+
+        public void Tick()
+        {
+            float now = Time.time;
+            for (int i = active.Count - 1; i >= 0; i--)
+            {
+                var e = active[i];
+                bool remove = false;
+                try
+                {
+                    if (now >= e.NextTick)
+                    {
+                        e.NextTick = now + e.Interval;
+                        e.OnTick?.Invoke(e);
+                    }
+                    if (now >= e.EndTime) remove = true;
+                }
+                catch (Exception ex)
+                {
+                    Plugin.Log.LogError($"[ChaosDonation] '{e.Label}' 진행 중 오류: {ex}");
+                    remove = true;
+                }
+
+                if (remove)
+                {
+                    active.RemoveAt(i);
+                    try { e.OnEnd?.Invoke(e); } catch (Exception ex) { Plugin.Log.LogError(ex); }
+                }
+            }
+        }
+
+        public void StopAll()
+        {
+            foreach (var e in active)
+                try { e.OnEnd?.Invoke(e); } catch { }
+            active.Clear();
+        }
+
+        // ================= 효과 구현 =================
+
+        int Scatter(float radius, int count, float force)
+        {
+            var p = Refs.Player;
+            if (p == null) return 0;
+            var list = Refs.ProductsNear(p.position, radius);
+            int n = 0;
+            for (int i = 0; i < count && list.Count > 0; i++)
+            {
+                int k = UnityEngine.Random.Range(0, list.Count);
+                var go = list[k];
+                list.RemoveAt(k);
+                if (go == null) continue;
+                GameRefs.Throw(go, GameRefs.RandomUpDir(), force);
+                n++;
+            }
+            return n;
+        }
+
+        int DropHeld(float force)
+        {
+            var cam = Refs.Cam;
+            Vector3 fwd = cam != null ? cam.transform.forward : (Refs.Player != null ? Refs.Player.forward : Vector3.forward);
+            int n = 0;
+            foreach (var go in Refs.HeldObjects())
+            {
+                go.transform.SetParent(null, true);
+                GameRefs.Throw(go, fwd * 0.6f + Vector3.up * 0.4f, force);
+                n++;
+            }
+            return n;
+        }
+
+        // 바닥에 굴러다니는(= 정리 안 된) 물건: 물리가 켜져 있는 상품
+        static bool IsLoose(GameObject go)
+        {
+            var rb = go.GetComponent<Rigidbody>();
+            return rb != null && !rb.isKinematic;
+        }
+
+        static string BaseName(GameObject go)
+        {
+            var n = go.name;
+            int i = n.IndexOf('(');
+            if (i > 0) n = n.Substring(0, i);
+            return n.Trim();
+        }
+
+        // 플레이어 앞 바닥쪽 위치 (물건을 모아 둘 곳)
+        Vector3 PileSpot()
+        {
+            var cam = Refs.Cam;
+            var p = Refs.Player;
+            Vector3 fwd = cam != null ? cam.transform.forward : p.forward;
+            fwd.y = 0;
+            if (fwd.sqrMagnitude < 0.01f) fwd = Vector3.forward;
+            var spot = p.position + fwd.normalized * 1.2f;
+            return Floor(spot) + Vector3.up * 0.4f;
+        }
+
+        void BringToPlayer(GameObject go)
+        {
+            var rb = GameRefs.EnsurePhysics(go);
+            var spot = PileSpot() + new Vector3(UnityEngine.Random.Range(-0.4f, 0.4f), UnityEngine.Random.Range(0f, 0.5f), UnityEngine.Random.Range(-0.4f, 0.4f));
+            rb.position = spot;
+            go.transform.position = spot;
+        }
+
+        void Magnet(int count)
+        {
+            var p = Refs.Player;
+            var loose = Refs.ProductsNear(p.position, 60f).FindAll(IsLoose);
+            var held = Refs.HeldObjects();
+            if (held.Count > 0)
+            {
+                var name = BaseName(held[0]);
+                var same = loose.FindAll(g => BaseName(g) == name);
+                if (same.Count > 0) loose = same;
+            }
+            for (int i = 0; i < count && loose.Count > 0; i++)
+            {
+                int k = UnityEngine.Random.Range(0, loose.Count);
+                BringToPlayer(loose[k]);
+                loose.RemoveAt(k);
+            }
+        }
+
+        void PickpocketTick(ActiveEffect e)
+        {
+            var p = Refs.Player;
+            var held = Refs.HeldObjects();
+            GameObject target = null;
+            if (held.Count > 0) { target = held[0]; target.transform.SetParent(null, true); }
+            else
+            {
+                var near = Refs.ProductsNear(p.position, 4f);
+                if (near.Count > 0) target = near[UnityEngine.Random.Range(0, near.Count)];
+            }
+            if (target == null) return;
+            // 훔쳐서 멀리 던져버림
+            var away = FlatRandom() * 1f + Vector3.up * 0.6f;
+            GameRefs.Throw(target, away, 9f);
+        }
+
+        void StartStoreReset(string id, string label, string user, float duration)
+        {
+            if (active.Exists(a => a.Id == id)) return; // 이미 진행 중이면 무시
+            var all = new List<GameObject>(Refs.Products());
+            // 섞기
+            for (int i = all.Count - 1; i > 0; i--)
+            {
+                int j = UnityEngine.Random.Range(0, i + 1);
+                var t = all[i]; all[i] = all[j]; all[j] = t;
+            }
+            float interval = 0.2f;
+            int perTick = Mathf.Max(1, Mathf.CeilToInt(all.Count / (duration / interval)));
+            AddTimed(id, label, user, duration, interval, e =>
+            {
+                for (int n = 0; n < perTick && all.Count > 0; n++)
+                {
+                    var go = all[all.Count - 1];
+                    all.RemoveAt(all.Count - 1);
+                    if (go == null || !go.activeInHierarchy) continue;
+                    // 물건의 비: 위로 띄웠다가 떨어뜨림
+                    var rb = GameRefs.EnsurePhysics(go);
+                    var up = go.transform.position + Vector3.up * UnityEngine.Random.Range(2f, 4f);
+                    rb.position = up;
+                    go.transform.position = up;
+                    rb.AddForce(FlatRandom() * UnityEngine.Random.Range(0.5f, 2f), ForceMode.VelocityChange);
+                    rb.AddTorque(UnityEngine.Random.insideUnitSphere * 3f, ForceMode.VelocityChange);
+                }
+            });
+        }
+
+        // ---------- 이동속도 감소 ----------
+
+        class SpeedField
+        {
+            public Component Comp;
+            public FieldInfo Field;
+            public float Original;
+            public float Expected;
+        }
+
+        static readonly string[] SpeedExclude =
+            { "rot", "look", "mouse", "sens", "anim", "cam", "fov", "bob", "zoom", "turn", "smooth", "head", "sway", "audio", "step" };
+
+        void StartSlow(string id, string label, string user, float duration)
+        {
+            if (active.Exists(a => a.Id == id)) { AddTimed(id, label, user, duration, 0f, null); return; }
+
+            var fields = FindSpeedFields(Refs.Player);
+            if (fields.Count == 0)
+            {
+                Toast("이동속도 변수를 못 찾았어요 (F8 덤프 보내 주세요)");
+                return;
+            }
+            Plugin.Log.LogInfo("[ChaosDonation] 속도 변수: " + string.Join(", ", fields.ConvertAll(f => f.Comp.GetType().Name + "." + f.Field.Name)));
+
+            float factor = plugin.SlowFactor.Value;
+            AddTimed(id, label, user, duration, 0f,
+                e =>
+                {
+                    foreach (var f in fields)
+                    {
+                        if (f.Comp == null) continue;
+                        float cur = (float)f.Field.GetValue(f.Comp);
+                        if (Mathf.Abs(cur - f.Expected) > 0.0001f) f.Original = cur; // 게임이 값을 바꿨으면 새 원래값으로
+                        f.Expected = f.Original * factor;
+                        f.Field.SetValue(f.Comp, f.Expected);
+                    }
+                },
+                e =>
+                {
+                    foreach (var f in fields)
+                    {
+                        if (f.Comp == null) continue;
+                        float cur = (float)f.Field.GetValue(f.Comp);
+                        if (Mathf.Abs(cur - f.Expected) < 0.0001f) f.Field.SetValue(f.Comp, f.Original);
+                    }
+                });
+        }
+
+        List<SpeedField> FindSpeedFields(Transform root)
+        {
+            var result = new List<SpeedField>();
+            if (root == null) return result;
+            var keys = plugin.SpeedKeywords.Value.ToLowerInvariant().Split(',');
+
+            foreach (var mb in root.GetComponentsInChildren<MonoBehaviour>(true))
+            {
+                if (mb == null) continue;
+                string asm = mb.GetType().Assembly.GetName().Name;
+                if (asm.StartsWith("UnityEngine") || asm.StartsWith("Unity.") || asm.StartsWith("BepInEx") || asm == "ChaosDonation")
+                    continue;
+
+                for (var t = mb.GetType(); t != null && t != typeof(MonoBehaviour); t = t.BaseType)
+                {
+                    foreach (var f in t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                    {
+                        if (f.FieldType != typeof(float) || f.IsInitOnly) continue;
+                        string n = f.Name.ToLowerInvariant();
+                        bool hit = false;
+                        foreach (var k in keys) if (k.Trim().Length > 0 && n.Contains(k.Trim())) { hit = true; break; }
+                        if (!hit) continue;
+                        bool bad = false;
+                        foreach (var x in SpeedExclude) if (n.Contains(x)) { bad = true; break; }
+                        if (bad) continue;
+                        float v = (float)f.GetValue(mb);
+                        if (v <= 0f) continue;
+                        result.Add(new SpeedField { Comp = mb, Field = f, Original = v, Expected = v });
+                    }
+                }
+            }
+            return result;
+        }
+
+        // ---------- 로봇청소기 ----------
+
+        class Bot
+        {
+            public GameObject Go;
+            public Vector3 Dir;
+            public float TurnAt;
+        }
+
+        void StartRobots(string id, string label, string user, float duration, int count)
+        {
+            var existing = active.Find(a => a.Id == id);
+            List<Bot> bots;
+            if (existing != null) bots = (List<Bot>)existing.State;
+            else bots = new List<Bot>();
+
+            var p = Refs.Player;
+            for (int i = 0; i < count; i++) bots.Add(SpawnBot(p.position + FlatRandom() * 2.5f));
+
+            if (existing != null) { existing.EndTime += duration; existing.User = user; return; }
+
+            var e = AddTimed(id, label, user, duration, 0.05f,
+                ef => { foreach (var b in bots) MoveBot(b, 0.05f); },
+                ef => { foreach (var b in bots) if (b.Go != null) UnityEngine.Object.Destroy(b.Go); bots.Clear(); });
+            e.State = bots;
+        }
+
+        static Vector3 FlatRandom()
+        {
+            var v = UnityEngine.Random.insideUnitCircle.normalized;
+            return new Vector3(v.x, 0f, v.y);
+        }
+
+        Bot SpawnBot(Vector3 pos)
+        {
+            var go = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            go.name = "ChaosDonation_RobotVacuum";
+            go.transform.localScale = new Vector3(0.6f, 0.06f, 0.6f);
+            var col = go.GetComponent<Collider>();
+            if (col != null) col.isTrigger = true; // 플레이어를 막지 않게
+
+            var top = GameObject.CreatePrimitive(PrimitiveType.Cube); // 앞쪽 표시등
+            UnityEngine.Object.Destroy(top.GetComponent<Collider>());
+            top.transform.SetParent(go.transform, false);
+            top.transform.localPosition = new Vector3(0f, 1.2f, 0.35f);
+            top.transform.localScale = new Vector3(0.25f, 1.2f, 0.12f);
+
+            Paint(go.GetComponent<Renderer>(), new Color(0.92f, 0.92f, 0.95f));
+            Paint(top.GetComponent<Renderer>(), new Color(0.2f, 0.9f, 0.4f));
+
+            go.transform.position = Floor(pos);
+            return new Bot { Go = go, Dir = FlatRandom(), TurnAt = Time.time + UnityEngine.Random.Range(1.5f, 3.5f) };
+        }
+
+        static void Paint(Renderer r, Color c)
+        {
+            if (r == null) return;
+            var shader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("HDRP/Lit") ?? Shader.Find("Standard");
+            if (shader != null) r.material = new Material(shader);
+            r.material.color = c;
+            if (r.material.HasProperty("_BaseColor")) r.material.SetColor("_BaseColor", c);
+        }
+
+        Vector3 Floor(Vector3 pos)
+        {
+            var hits = Physics.RaycastAll(pos + Vector3.up * 1.5f, Vector3.down, 6f, ~0, QueryTriggerInteraction.Ignore);
+            float best = float.MaxValue;
+            Vector3 result = pos;
+            foreach (var h in hits)
+            {
+                if (Refs.Player != null && h.transform.IsChildOf(Refs.Player)) continue;
+                if (h.rigidbody != null && !h.rigidbody.isKinematic) continue; // 굴러다니는 상품 위로는 안 올라감
+                if (h.distance < best) { best = h.distance; result = h.point; }
+            }
+            return result + Vector3.up * 0.07f;
+        }
+
+        void MoveBot(Bot b, float dt)
+        {
+            if (b.Go == null) return;
+            var p = Refs.Player;
+            var pos = b.Go.transform.position;
+
+            bool blocked = Physics.Raycast(pos + Vector3.up * 0.1f, b.Dir, 0.5f, ~0, QueryTriggerInteraction.Ignore);
+            if (blocked || Time.time > b.TurnAt)
+            {
+                b.Dir = FlatRandom();
+                b.TurnAt = Time.time + UnityEngine.Random.Range(1.5f, 3.5f);
+            }
+            if (p != null)
+            {
+                var toPlayer = p.position - pos; toPlayer.y = 0;
+                if (toPlayer.magnitude > 12f) b.Dir = toPlayer.normalized; // 너무 멀어지면 플레이어 쪽으로
+            }
+
+            var next = Floor(pos + b.Dir * 2.5f * dt);
+            b.Go.transform.position = next;
+            b.Go.transform.rotation = Quaternion.LookRotation(b.Dir, Vector3.up);
+
+            // 청소 로봇: 바닥에 굴러다니는 물건을 주워 플레이어 앞으로 모아 줌
+            // (정리 = 선반에 꽂기는 게임 함수가 필요해서 2단계에서)
+            foreach (var go in Refs.ProductsNear(next, 1.0f))
+            {
+                if (!IsLoose(go)) continue;
+                if (p != null && (go.transform.position - p.position).sqrMagnitude < 2.5f * 2.5f) continue; // 이미 모아 둔 것
+                BringToPlayer(go);
+            }
+
+            // 근처에 줍을 게 없으면 가장 가까운 바닥 물건 쪽으로 이동
+            if (Time.time > b.TurnAt - 1f)
+            {
+                GameObject best = null; float bd = 15f * 15f;
+                foreach (var go in Refs.ProductsNear(next, 15f))
+                {
+                    if (!IsLoose(go)) continue;
+                    float d = (go.transform.position - next).sqrMagnitude;
+                    if (d < bd && d > 1.5f) { bd = d; best = go; }
+                }
+                if (best != null)
+                {
+                    var dir = best.transform.position - next; dir.y = 0;
+                    if (dir.sqrMagnitude > 0.01f) b.Dir = dir.normalized;
+                }
+            }
+        }
+
+        // ================= 화면 표시 =================
+
+        void Toast(string text)
+        {
+            toasts.Add(new KeyValuePair<string, float>(text, Time.unscaledTime + 5f));
+            if (toasts.Count > 6) toasts.RemoveAt(0);
+        }
+
+        public void DrawOverlay(float top)
+        {
+            if (style == null)
+            {
+                style = new GUIStyle(GUI.skin.label) { fontSize = 22, fontStyle = FontStyle.Bold };
+                style.normal.textColor = Color.white;
+            }
+
+            float y = Screen.height * Mathf.Clamp01(top);
+            toasts.RemoveAll(t => Time.unscaledTime > t.Value);
+            foreach (var t in toasts) { Shadow(new Rect(20, y, 900, 32), t.Key, new Color(1f, 0.85f, 0.3f)); y += 30; }
+
+            foreach (var e in active)
+            {
+                int left = Mathf.Max(0, Mathf.CeilToInt(e.EndTime - Time.time));
+                Shadow(new Rect(20, y, 900, 32), $"▶ {e.Label}  {left}초  ({e.User})", Color.white);
+                y += 30;
+            }
+        }
+
+        void Shadow(Rect r, string text, Color c)
+        {
+            var old = style.normal.textColor;
+            style.normal.textColor = new Color(0, 0, 0, 0.8f);
+            GUI.Label(new Rect(r.x + 2, r.y + 2, r.width, r.height), text, style);
+            style.normal.textColor = c;
+            GUI.Label(r, text, style);
+            style.normal.textColor = old;
+        }
+
+        public string StatusJson()
+        {
+            var sb = new StringBuilder();
+            sb.Append("{\"ok\":true,\"playerFound\":").Append(Refs.Player != null ? "true" : "false");
+            sb.Append(",\"active\":[");
+            for (int i = 0; i < active.Count; i++)
+            {
+                var e = active[i];
+                if (i > 0) sb.Append(',');
+                sb.Append("{\"id\":\"").Append(Esc(e.Id)).Append("\",\"user\":\"").Append(Esc(e.User))
+                  .Append("\",\"remaining\":").Append(Mathf.Max(0, Mathf.CeilToInt(e.EndTime - Time.time))).Append('}');
+            }
+            sb.Append("]}");
+            return sb.ToString();
+        }
+
+        static string Esc(string s) => (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
+    }
+}

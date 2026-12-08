@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 
-namespace SupermarketChaosChzzk
+namespace ChaosDonation
 {
     /// <summary>
     /// 외부 의존성 없는 최소 JSON 파서.

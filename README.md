@@ -1,57 +1,130 @@
-# Supermarket Chaos × 치지직 후원 연동 모드
+# Supermarket Chaos 치지직 후원 모드 (ChaosDonation) v0.2 베타
 
-치지직 후원이 들어오면 게임 안에서 효과(화면 흔들림, 물건 폭발, 저중력 등)가 실행되는 BepInEx 모드입니다.
-게임 파일 없이 GitHub Actions 에서 빌드됩니다.
-
-## 설치
-
-1. **BepInEx 5 (x64)** 설치: https://github.com/BepInEx/BepInEx/releases 에서 `BepInEx_win_x64_5.4.x.zip` 을 받아
-   게임 폴더(`Supermarket Chaos.exe` 가 있는 곳)에 압축 해제 → 게임 한 번 실행 후 종료
-2. 이 저장소 **Actions → 최신 Build → Artifacts** 에서 `SupermarketChaosChzzk` 다운로드
-   (또는 `v*` 태그 Release 의 zip) → 게임 폴더에 압축 해제
-3. 게임을 한 번 실행하면 `BepInEx/config/com.nanotghi.supermarketchaos.chzzk.cfg` 가 생깁니다.
-   `ChannelId` 에 치지직 채널 ID 입력
-   (`https://chzzk.naver.com/` 뒤의 32자리 영문/숫자)
-4. 방송을 켠 상태에서 게임 실행 → 좌상단에 `치지직: 연결됨` 표시 확인
-
-## 후원 금액별 효과 설정
-
-`Rules` 항목 (후원액 이하의 가장 큰 기준 하나가 적용됨):
+시청자가 치지직으로 후원하면 게임 안에서 효과(기름손, 로봇청소기, 진상 무리 등)가 실행되는 BepInEx 모드입니다.
+v0.2부터 **Node.js 연결 프로그램 없이 모드 하나로** 치지직에 접속합니다.
 
 ```
-1000=Shake | 5000=Explode | 10000=LowGravity+Explode | 30000=Flip+SlowMo
+치지직 채팅 WebSocket ──▶ ChaosDonation 모드 (게임 안, BepInEx 5)
+                           금액·키워드·랜덤박스 → 멀티 라우팅 → 효과
 ```
 
-| 효과 | 내용 |
+## 1. 설치
+
+1. **BepInEx 5.4.23.x (win_x64)** 를 https://github.com/BepInEx/BepInEx/releases 에서 받아
+   **게임 폴더**(스팀 → 게임 우클릭 → 관리 → 로컬 파일 보기)에 압축 해제 → 게임을 한 번 켰다 끄기
+2. 이 저장소 **Actions → 최신 Build → Artifacts → `ChaosDonation`** 을 받아 게임 폴더에 압축 해제
+   (`v*` 태그를 푸시하면 Releases 에도 zip 이 올라갑니다)
+3. 게임을 한 번 켜면 `BepInEx\config\ChaosDonation.json` 이 생깁니다. `chzzkChannelId` 에 내 채널 ID 입력
+   (`chzzk.naver.com/` 뒤의 32자리)
+4. 방송을 켠 상태로 게임 실행 → 화면 왼쪽 위 `치지직(혼자 플레이): 연결됨` 확인
+
+> Crowd Control 모드를 깔아 두셨다면 지워 주세요. BepInEx 모드끼리 충돌할 수 있습니다.
+
+## 2. 후원 → 효과 (`ChaosDonation.json`)
+
+- 메시지에 키워드(`!기름손` 등)가 있고 금액이 그 효과 가격 이상 → 그 효과
+- 키워드가 없으면 **금액이 정확히 같은** 효과
+- `effect` 대신 `box` 목록을 넣으면 랜덤박스 (`weight` = 확률 비중)
+- 게임 중에 파일을 저장하면 금액표가 바로 다시 적용됩니다 (역할·채널 변경은 재시작 필요)
+- 게임 시작 시 `BepInEx\LogOutput.log` 에 금액표와 랜덤박스 확률이 출력됩니다
+
+기본 금액표: 1000 이동속도 감소 · 1500 자석 · 2000 기름손 · 2500 구멍난 가방 · 3000 나쁜 장난 · 4000 로봇청소기 ·
+5000 소매치기 · 7000 숙련된 진상 · 8000 빌런 · 10000 로봇청소기+ · 15000 진상 무리 · 30000 진상 무리+ ·
+50000 매장 초기화 · 3333 방해 랜덤박스 · 2222 도움 랜덤박스
+
+## 3. 2인 멀티 (각자 자기 채널로 방송)
+
+두 사람 **모두** BepInEx + 모드를 설치합니다. `ChaosDonation.json` 만 다르게:
+
+| 항목 | 방장 PC (방 만든 사람) | 참가자 PC |
+|---|---|---|
+| `role` | `"host"` | `"client"` |
+| `chzzkChannelId` | 방장 채널 ID | 참가자 채널 ID |
+| `partnerChannelId` | 참가자 채널 ID | (필요 없음) |
+| `partnerName` | 참가자 이름 (알림에 표시) | (필요 없음) |
+
+혼자 할 때는 `"role": "solo"`.
+
+| 효과 종류 | 어디서 실행 | 누구에게 |
+|---|---|---|
+| **개인 효과**: 이동속도 감소, 기름손, 구멍난 가방, 소매치기, 자석 | 후원 받은 사람 PC | 후원 받은 사람 캐릭터 |
+| **매장 효과**: 나쁜 장난, 진상들, 진상 무리, 로봇청소기, 매장 초기화 | 항상 방장 PC | 매장 전체 (둘 다) |
+
+- 방장 모드는 상대 채널도 같이 듣습니다. **포트포워딩 같은 설정은 필요 없습니다.**
+- 다른 PC에서 실행된 효과도 내 화면에 "누구님 → 효과" 알림이 뜹니다.
+- 랜덤박스는 후원 정보로 결과를 정하기 때문에 두 PC가 항상 같은 효과를 뽑습니다.
+
+> ⚠️ 방장 PC에서 움직인 물건이 참가자 화면에도 똑같이 보이는지는 게임의 네트워크 방식에 달려 있어서
+> 게임 코드를 분석해 봐야 확실해집니다. 첫 테스트 때 꼭 두 화면을 같이 확인해 주세요.
+
+## 4. 방송 없이 테스트 (브라우저 주소창)
+
+게임을 켜고 매장에 들어간 뒤:
+
+- `http://127.0.0.1:8765/donate?amount=3000` → 3000원 후원 흉내 (금액표 적용)
+- `http://127.0.0.1:8765/donate?amount=3333&message=!방해박스` → 랜덤박스
+- `http://127.0.0.1:8765/donate?amount=3000&partner=1` → 상대 채널 후원 흉내 (방장 PC)
+- `http://127.0.0.1:8765/effect?id=robot_vacuum` → 효과 바로 실행
+- `http://127.0.0.1:8765/effect?id=slow&duration=10` → 10초간 느려짐
+- `http://127.0.0.1:8765/status` → 현재 걸린 효과
+
+## 5. 효과 목록 (플레이스쿼드 설명 기준)
+
+| ID | 이름 | 원래 설명 | 이 모드에서 |
+|---|---|---|---|
+| `slow` | 이동속도 감소 | 30초 동안 이동속도 절반 | ✅ 그대로 |
+| `oil_hands` | 기름손 | 30초 동안 든 물건을 종종 놓침 | ✅ 그대로 |
+| `prank` | 나쁜 장난 | 선반의 물건 최대 20개를 바닥에 흩뿌림 | ✅ 그대로 |
+| `villain_pro` | 숙련된 진상 | 30초 동안 진상 듀오 등장 | 🟡 NPC 없이 근처 물건 흩뿌리기 |
+| `villain` | 빌런 | 45초 동안 정리한 물건을 흩뿌리는 진상 | 🟡 NPC 없이 흩뿌리기 |
+| `chaos` / `chaos_plus` | 진상 무리 / + | 30초 / 45초 동안 매장을 헤집음 | 🟡 NPC 없이 넓은 범위 흩뿌리기 |
+| `pickpocket` | 소매치기 | 45초 동안 따라다니며 물건을 훔쳐 달아남 | 🟡 4초마다 든 물건/주변 물건을 멀리 던짐 |
+| `store_reset` | 매장 초기화 | 15초 동안 물건의 비, 진열된 물건 전부 바닥으로 | 🟡 물리로 전부 띄워 떨어뜨림 (진행도 반영은 2단계) |
+| `magnet` | 자석 | 든 물건과 같은 물건을 주변으로 끌어옴 | 🟡 바닥의 같은 물건 10개를 플레이어 앞으로 |
+| `robot_vacuum` / `_plus` | 로봇청소기 / + | 45초 / 90초 동안 정리 돕는 청소 로봇 | 🟡 바닥 물건을 주워 플레이어 앞에 모아 줌 |
+| `leaky_bag` | 구멍난 가방 | 30초 동안 가방 속 물건이 떨어짐 | 🟡 임시: 든 물건 낙하 |
+| `clean_fairy` | 청소 요정 | 바닥 물건 최대 20개 자동 정리 | ⏳ 2단계 (게임 함수 필요) |
+| `tidy_helper` | 정리 보조+ | 90초 하이라이트 + 자동 습득·정렬 | ⏳ 2단계 |
+| `autopilot` | 오토파일럿 | 45초 자동 정리, 방향키로 잠시 조작 | ⏳ 2단계 |
+
+✅ 원래와 같음 · 🟡 비슷하게 흉내 · ⏳ 아직 없음.
+같은 효과가 또 들어오면 남은 시간이 늘어납니다.
+
+## 6. 게임 분석용 덤프 (다음 단계에 필요)
+
+v0.2도 게임 코드를 모르는 상태에서 **Unity 물리**로 상품을 직접 움직입니다. 그래서
+정리 진행도가 안 바뀌거나, 청소 요정·오토파일럿 같은 효과는 아직 만들 수 없습니다.
+
+게임 안에서 **F8** → `BepInEx\ChaosDonation_dump.txt` 생성
+(키가 안 먹으면 브라우저로 `http://127.0.0.1:8765/dump`).
+
+1. 진열된 상품을 바라보며 F8
+2. 상품을 손에 든 채로 F8 (파일이 덮어써지니 그때마다 복사해 두세요)
+
+이 파일들을 보내 주면 게임 함수로 정확하게 다시 만듭니다.
+
+## 7. 설정 (`BepInEx\config\kr.chaosdonation.supermarketchaos.cfg`)
+
+- `Port` — 테스트용 로컬 명령 포트 (기본 8765)
+- `ProductComponentNames` — 덤프에서 찾은 상품 클래스 이름 → 상품 인식이 정확해짐
+- `SlowFactor` — 이동속도 감소 배율 (기본 0.5)
+- `ShowOverlay`, `OverlayTop` — 화면 알림 표시/위치
+
+## 8. 문제 해결
+
+| 증상 | 확인 |
 |---|---|
-| `Shake` | 화면 흔들림 |
-| `Explode` | 플레이어 앞 물건들이 폭발하듯 날아감 |
-| `LowGravity` | 저중력 |
-| `SlowMo` | 슬로우 모션 |
-| `Flip` | 화면 뒤집기 |
-| `Alert` | 알림만 표시 |
+| 왼쪽 위에 "채널 ID 미설정" | `ChaosDonation.json` 의 `chzzkChannelId` |
+| "방송 대기 중" | 방송이 켜져 있는지 (30초마다 재확인) |
+| "연결 오류" | `BepInEx\LogOutput.log` 의 오류 메시지 확인 |
+| 효과가 안 됨 | `BepInEx\config\BepInEx.cfg` 에서 `HideManagerGameObject = true` 로 바꾸고 재시작 |
+| 이동속도 감소가 안 됨 | 화면에 "속도 변수를 못 찾았어요" → 덤프를 보내 주세요 |
 
-모든 후원은 화면 상단에 닉네임/금액/메시지 알림이 표시됩니다.
-지속시간·세기는 cfg 의 `[Effect.*]` 섹션에서 조절합니다.
-
-## 테스트
-
-방송 없이 `F8`/`F9`/`F10`/`F11` = 1천/5천/1만/3만원 가짜 후원 (`TestHotkeys = false` 로 끄기).
-
-## 게임 분석용 덤프 (게임 전용 효과 개발용)
-
-- 게임 시작 시 `BepInEx/ChzzkDump/types.txt` 에 게임 클래스/메서드 이름 목록이 저장됩니다.
-- 게임 플레이 중 `F7` 을 누르면 현재 씬의 오브젝트 구조가 `BepInEx/ChzzkDump/scene_시간.txt` 로 저장됩니다.
-- 끄려면 cfg 의 `[Debug] DumpTypes = false`
-
-## 문제 해결
-
-- 로그: `BepInEx/LogOutput.log`
-- 모드가 아예 안 뜨면 `BepInEx/config/BepInEx.cfg` 에서 `HideManagerGameObject = true` 로 변경
-- 연결 방식은 치지직 웹 채팅과 같은 비공식 WebSocket 입니다. 치지직이 구조를 바꾸면 업데이트가 필요할 수 있습니다.
+> 치지직 연결은 치지직 웹 채팅이 쓰는 비공식 접속 방식이라, 치지직이 구조를 바꾸면 수정이 필요할 수 있습니다.
+> 게임 업데이트 후에는 방송 전에 꼭 한 번 테스트하세요.
 
 ## 빌드
 
-`main`/브랜치 push 마다 GitHub Actions 가 빌드합니다. `git tag v0.1.0 && git push --tags` 하면 Release 가 만들어집니다.
+브랜치에 push 하면 GitHub Actions 가 빌드합니다. 로컬: `dotnet build src/ChaosDonation.csproj -c Release -p:GameDir="게임 폴더"` (GameDir 을 주면 plugins 로 자동 복사).
 
-로컬 빌드: `dotnet build src/SupermarketChaosChzzk.csproj -c Release`
+인수인계 문서: [docs/HANDOFF.md](docs/HANDOFF.md)
