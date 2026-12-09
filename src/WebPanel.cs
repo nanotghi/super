@@ -125,14 +125,15 @@ button.sm{padding:6px 9px;font-size:13px}
 <section class=""wide""><h2>지금 걸린 효과</h2><div id=""active""></div></section>
 </main><div id=""toast""></div>
 <script>
-const $=id=>document.getElementById(id);let st=null,inited=false,role='auto',lastBtnKey='';
+const $=id=>document.getElementById(id);let st=null,inited=false,selRole='auto',lastBtnKey='';
 const ROLES=[['auto','자동(추천)'],['solo','혼자'],['host','방장'],['client','참가자']],NP=4;
 const esc=s=>String(s==null?'':s).replace(/[&<>""']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','""':'&quot;',""'"":'&#39;'}[c]));
 function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',2500)}
 function cid(s){const m=(s||'').match(/[0-9a-fA-F]{32}/);return m?m[0].toLowerCase():null}
 function chk(k){const v=$(k).value.trim(),e=$(k+'_chk');if(!v){e.textContent='';return}const id=cid(v);e.innerHTML=id?'<span class=ok>○ 채널 ID 확인: '+id+'</span>':'<span class=err>× 채널 ID(32자리)를 찾을 수 없어요</span>'}
 function cls(s){return /연결됨|완료/.test(s)?'ok':/대기|미설정|연결 중/.test(s)?'wait':s?'err':''}
-function drawRoles(){$('roles').innerHTML=ROLES.map(r=>`<button class=""${r[0]==role?'on':''}"" onclick=""role='${r[0]}';drawRoles()"">${r[1]}</button>`).join('')}
+function setRole(r){selRole=r;drawRoles()}
+function drawRoles(){$('roles').innerHTML=ROLES.map(r=>`<button class=""${r[0]==selRole?'on':''}"" onclick=""setRole('${r[0]}')"">${r[1]}</button>`).join('')}
 function drawPartnerRows(){let h='';for(let i=1;i<=NP;i++)h+=`<div class=""row prow""><span class=num>${i}.</span><input id=""p${i}"" placeholder=""채널 주소 또는 ID"" oninput=""chk('p${i}')""><input class=nm id=""n${i}"" placeholder=""이름""><button class=sm onclick=""$('p${i}').value='';$('n${i}').value='';chk('p${i}')"">×</button></div><div class=check id=""p${i}_chk""></div>`;$('prows').innerHTML=h}
 function firstEmpty(){for(let i=1;i<=NP;i++)if(!$('p'+i).value.trim())return i;return NP}
 function pickPartner(id,name){const i=firstEmpty();$('p'+i).value=id;$('n'+i).value=name;chk('p'+i);toast(i+'번 칸에 넣었어요')}
@@ -143,7 +144,7 @@ async function refresh(){
  $('ver').textContent='v'+st.version+(st.maxPlayers>4?' · '+st.maxPlayers+'인 멀티':'');$('role').textContent='역할: '+st.roleName;
  $('mys').innerHTML=`<span class=""${cls(st.myStatus)}"">${esc(st.myStatus||'-')}</span>`;
  $('pts').innerHTML=st.partners.map(p=>`<span class=""pill"">${esc(p.name)}: <span class=""${cls(p.status)}"">${esc(p.status||'-')}</span></span>`).join(' ');
- if(!inited){inited=true;$('my').value=st.myChannelId;chk('my');role=st.role;drawRoles();
+ if(!inited){inited=true;$('my').value=st.myChannelId;chk('my');selRole=st.role;drawRoles();
   for(let i=1;i<=NP;i++){const p=st.partners[i-1];$('p'+i).value=p?p.id:'';$('n'+i).value=p?p.name:'';chk('p'+i)}
   $('effects').innerHTML=st.effects.map(e=>`<button class=""eff ${e.world?'world':'personal'}"" onclick=""effect('${e.id}')"">${esc(e.label)}<small>${e.id}</small></button>`).join('');}
  const t=targets(),key=JSON.stringify(t)+st.rules.length;
@@ -161,7 +162,7 @@ async function search(){const q=$('q').value.trim();if(!q)return;$('results').in
  try{const r=await get('/api/search?q='+encodeURIComponent(q));if(!r.ok){$('results').innerHTML='<div class=hint>검색 실패: '+esc(r.error||'')+'</div>';return}
  found=r.items;$('results').innerHTML=found.length?found.map((c,i)=>`<div class=row><button style=""flex:1"" onclick=""$('my').value=found[${i}].id;chk('my')"">${c.live?'🔴 ':''}${esc(c.name)} <small style=color:var(--dim)>팔로워 ${c.followers.toLocaleString()} · 내 채널로</small></button><button onclick=""pickPartner(found[${i}].id,found[${i}].name)"">같이 하는 사람</button></div>`).join(''):'<div class=hint>검색 결과가 없어요</div>'}catch(e){$('results').innerHTML='<div class=hint>검색 실패</div>'}}
 async function save(){const my=cid($('my').value);if(!my){toast('내 채널 주소(또는 ID)를 확인해 주세요');return}
- const body=new URLSearchParams({role,my});
+ const body=new URLSearchParams({role:selRole,my});
  for(let i=1;i<=NP;i++){const v=$('p'+i).value.trim();if(!v)continue;const id=cid(v);if(!id){toast(i+'번 같이 하는 사람 채널을 확인해 주세요');return}body.append('p'+i,id);body.append('n'+i,$('n'+i).value)}
  const r=await (await fetch('/api/settings',{method:'POST',body})).json();toast(r.ok?'저장했어요. 연결 중...':'저장 실패: '+(r.error||''));inited=false;lastBtnKey='';setTimeout(refresh,800)}
 drawPartnerRows();drawRoles();refresh();setInterval(refresh,1000);
