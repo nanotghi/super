@@ -13,7 +13,7 @@ namespace ChaosDonation
     {
         public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
         public const string PluginName = "ChaosDonation";
-        public const string PluginVersion = "0.5.0";
+        public const string PluginVersion = "0.5.1";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -24,6 +24,8 @@ namespace ChaosDonation
         internal ConfigEntry<float> SlowFactor;
         internal ConfigEntry<KeyCode> DumpKey;
         internal ConfigEntry<KeyCode> TestMenuKey;
+        internal ConfigEntry<KeyCode> PopupKey;
+        internal ConfigEntry<bool> OpenPopupWhenUnset;
         internal bool TestMenuOpen;
         Vector2 testMenuScroll;
         internal ConfigEntry<bool> ShowOverlay;
@@ -56,8 +58,13 @@ namespace ChaosDonation
                 "멀티 최대 인원. 4 = 게임 기본. 5 로 바꾸면 5인 멀티 (모든 참가자가 같은 값이어야 입장 가능, 게임 재시작 필요)");
             SlowFactor = Config.Bind("Effects", "SlowFactor", 0.5f,
                 "이동속도 감소 배율 (0.5 = 절반 속도)");
-            TestMenuKey = Config.Bind("Debug", "TestMenuKey", KeyCode.F9,
-                "게임 안 테스트 메뉴를 여닫는 키 (효과/후원을 버튼으로 바로 실행)");
+            PopupKey = Config.Bind("UI", "PopupKey", KeyCode.F9,
+                "조작판(설정·효과·후원 흉내)을 별도 팝업 창으로 여는 키");
+            OpenPopupWhenUnset = Config.Bind("UI", "OpenPopupWhenUnset", true,
+                "치지직 채널이 아직 설정 안 됐으면 게임 시작 때 조작판 팝업을 한 번 자동으로 띄움");
+            TestMenuKey = Config.Bind("Debug", "TestMenuKey", KeyCode.F10,
+                "게임 안 메뉴(예전 F9 메뉴)를 여닫는 키");
+            if (TestMenuKey.Value == PopupKey.Value) TestMenuKey.Value = KeyCode.F10; // 예전 설정(F9) 이 남아 있으면 겹치지 않게
             DumpKey = Config.Bind("Debug", "DumpKey", KeyCode.F8,
                 "게임 구조를 BepInEx/ChaosDonation_dump.txt 로 저장하는 키");
             ShowOverlay = Config.Bind("UI", "ShowOverlay", true,
@@ -120,6 +127,7 @@ namespace ChaosDonation
             }
 
             Donations.UpdateRole();
+            MaybeAutoPopup();
             effects.Tick();
             GameApi.FlushNotify();
 
@@ -137,7 +145,8 @@ namespace ChaosDonation
             var ev = Event.current;
             if (ev != null && ev.type == EventType.KeyDown)
             {
-                if (ev.keyCode == TestMenuKey.Value) { SetTestMenu(!TestMenuOpen); ev.Use(); }
+                if (ev.keyCode == PopupKey.Value) { OpenPopup(); ev.Use(); }
+                else if (ev.keyCode == TestMenuKey.Value) { SetTestMenu(!TestMenuOpen); ev.Use(); }
                 else if (ev.keyCode == DumpKey.Value) { Pending.Enqueue(new EffectRequest { id = "__dump" }); ev.Use(); }
             }
             if (TestMenuOpen) DrawTestMenu();
@@ -152,7 +161,7 @@ namespace ChaosDonation
             }
             var line = Donations.HasMyChannel
                 ? $"치지직({Donations.RoleName}): {Donations.MyStatus}"
-                : $"치지직: 채널 미설정 — {TestMenuKey.Value} 또는 브라우저 http://127.0.0.1:{Port.Value} 에서 설정하세요";
+                : $"치지직: 채널 미설정 — {PopupKey.Value} 를 눌러 조작판에서 설정하세요";
             if (!string.IsNullOrEmpty(Donations.PartnerStatus)) line += $"  /  {Donations.PartnerStatus}";
             float y = Screen.height * Mathf.Clamp01(OverlayY.Value) - 30f;
             var old = statusStyle.normal.textColor;
@@ -201,7 +210,7 @@ namespace ChaosDonation
             var help = new GUIStyle(GUI.skin.label) { wordWrap = true, fontSize = 12 };
             help.normal.textColor = new Color(0.8f, 0.85f, 0.9f);
 
-            GUILayout.Label($"마우스가 불편하면 브라우저로: http://127.0.0.1:{Port.Value}/", help);
+            if (GUILayout.Button($"조작판 팝업 창으로 열기 ({PopupKey.Value})", GUILayout.Height(28))) OpenPopup();
             GUILayout.Label($"상태: 내 채널 {Donations.MyStatus}" + (string.IsNullOrEmpty(Donations.PartnerStatus) ? "" : $" / {Donations.PartnerStatus}"));
             GUILayout.Space(6);
 
@@ -325,6 +334,49 @@ namespace ChaosDonation
                 inPartner[i] = p?.Id ?? "";
                 inPartnerName[i] = p?.Name ?? "";
             }
+        }
+
+        float lastPopup = -10f;
+        bool autoPopupDone;
+
+        /// <summary>조작판을 브라우저 '앱 창'(주소창 없는 팝업)으로 엶. Edge → Chrome → 기본 브라우저 순</summary>
+        internal void OpenPopup()
+        {
+            if (Time.unscaledTime - lastPopup < 1.5f) return; // 연타 방지
+            lastPopup = Time.unscaledTime;
+            var url = $"http://127.0.0.1:{Port.Value}/";
+            Notice("조작판 창을 여는 중... (안 보이면 작업표시줄 확인)");
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                string args = $"--app={url} --window-size=1150,900 --new-window";
+                foreach (var exe in new[] { "msedge", "chrome" })
+                {
+                    try
+                    {
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, args) { UseShellExecute = true });
+                        Log.LogInfo($"[ChaosDonation] 조작판 팝업 열기 ({exe})");
+                        return;
+                    }
+                    catch { }
+                }
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+                    Log.LogInfo("[ChaosDonation] 조작판 열기 (기본 브라우저)");
+                }
+                catch (Exception e)
+                {
+                    Log.LogWarning("[ChaosDonation] 조작판 창을 못 열었어요. 브라우저에서 직접 " + url + " 를 여세요: " + e.Message);
+                }
+            });
+        }
+
+        /// <summary>채널이 아직 없으면 게임 시작 후 한 번 자동으로 팝업</summary>
+        internal void MaybeAutoPopup()
+        {
+            if (autoPopupDone || Time.unscaledTime < 8f) return;
+            autoPopupDone = true;
+            if (OpenPopupWhenUnset.Value && !Donations.HasMyChannel) OpenPopup();
         }
 
         internal void SetTestMenu(bool open)
