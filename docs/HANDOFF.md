@@ -1,4 +1,20 @@
-# 인수인계: Supermarket Chaos 치지직 후원 모드 (ChaosDonation v0.2)
+# 인수인계: Supermarket Chaos 치지직 후원 모드 (ChaosDonation)
+
+## 현재 상태 (v0.4.0) — 아래 v0.2 내용보다 우선
+
+- Node connector 없음. 치지직 연결·금액표·라우팅이 모두 모드 안 (`src/DonationService.cs`, `src/ChzzkChatClient.cs`)
+- 게임 코드 분석 후 게임 함수 사용 (`src/GameApi.cs`, Harmony + AccessTools 리플렉션). 게임 DLL/디컴파일 코드는 저장소에 넣지 않음
+- 설정은 게임 안 F9 → `치지직 설정` (주소 붙여넣기 → 32자리 ID 추출, `api.chzzk.naver.com/service/v1/search/channels` 이름 검색, 저장 즉시 재연결)
+- 역할 `auto`(기본): `MultiplayerManager.IsHost/IsClient` 로 매 프레임 판단. 두 사람 모두 상대 채널을 넣는 대칭 설정
+- 라우팅: 매장 효과(`DonationService.WorldEffects`)는 방장 PC, 개인 효과는 후원 받은 PC. 참가자 PC 는 매장 효과 실행 안 함 (게임이 방장 권한 방식), 방장 채널 후원은 자막만
+- 멀티 동기화 `NotifyHostWorldChanged` 는 대기열 + 초당 20개 제한 (`GameApi.FlushNotify`). 한꺼번에 보내면 Steam P2P `TransportUnavailable`
+- 게임이 BepInEx 관리 오브젝트를 지우는 경우가 있어 별도 `Runner` 오브젝트로 Update/OnGUI 를 돌림. Plugin 참조는 `ReferenceEquals` 로만 null 검사 (Unity `==` 는 파괴된 컴포넌트를 null 로 봄)
+- 아직 미확인: 참가자 PC 이동속도 감소(진단 로그 추가됨), 매장 초기화의 참가자 반영 속도, 채널 이름 검색 API
+- 남은 일: 진상/소매치기 NPC 모습, 채팅 손님 기능, (선택) 치지직 공식 Open API 모드
+
+---
+
+## (기록) v0.2 시점 인수인계
 
 다른 Claude 대화에서 이 작업을 이어받기 위한 문서입니다. 이 폴더의 코드가 그 대화의 최종 결과물입니다.
 
