@@ -67,7 +67,7 @@ namespace ChaosDonation
         {
             var req = ctx.Request;
             string path = req.Url.AbsolutePath.TrimEnd('/').ToLowerInvariant();
-            if (path != "/status" && path != "" && path != "/favicon.ico")
+            if (path != "/status" && path != "" && path != "/favicon.ico" && path != "/api/state")
                 Plugin.Log.LogInfo($"[ChaosDonation] 요청 받음: {req.HttpMethod} {Uri.UnescapeDataString(req.Url.PathAndQuery)}");
 
             if (req.HttpMethod == "OPTIONS") { Respond(ctx, 204, ""); return; }
@@ -125,7 +125,56 @@ namespace ChaosDonation
                 plugin.Pending.Enqueue(new EffectRequest { id = "__dump" });
                 Respond(ctx, 200, "{\"ok\":true,\"file\":\"BepInEx/ChaosDonation_dump.txt\"}");
             }
-            else if (path == "/status" || path == "")
+            else if (path == "" || path == "/panel")
+            {
+                Respond(ctx, 200, WebPanel.Html, "text/html; charset=utf-8");
+            }
+            else if (path == "/api/state")
+            {
+                Respond(ctx, 200, WebPanel.StateJson(plugin));
+            }
+            else if (path == "/api/search")
+            {
+                var q = ParseQuery(req.Url.Query)["q"];
+                try
+                {
+                    var items = DonationService.SearchChannels(q ?? "").GetAwaiter().GetResult();
+                    var sb = new StringBuilder("{\"ok\":true,\"items\":[");
+                    for (int i = 0; i < items.Count; i++)
+                    {
+                        var c = items[i];
+                        if (i > 0) sb.Append(',');
+                        sb.Append("{\"id\":\"").Append(MiniJson.Escape(c.Id)).Append("\",\"name\":\"").Append(MiniJson.Escape(c.Name))
+                          .Append("\",\"followers\":").Append(c.Followers).Append(",\"live\":").Append(c.Live ? "true" : "false").Append('}');
+                    }
+                    sb.Append("]}");
+                    Respond(ctx, 200, sb.ToString());
+                }
+                catch (Exception e)
+                {
+                    Plugin.Log.LogWarning("[ChaosDonation] 채널 검색 실패: " + e.Message);
+                    Respond(ctx, 200, "{\"ok\":false,\"error\":\"" + MiniJson.Escape(e.Message) + "\"}");
+                }
+            }
+            else if (path == "/api/settings" && req.HttpMethod == "POST")
+            {
+                string body;
+                using (var sr = new StreamReader(req.InputStream, Encoding.UTF8)) body = sr.ReadToEnd();
+                var f = ParseQuery(body);
+                var my = DonationService.ExtractChannelId(f["my"]);
+                var partner = DonationService.ExtractChannelId(f["partner"]) ?? "";
+                var role = (f["role"] ?? "auto").ToLowerInvariant();
+                if (role != "auto" && role != "solo" && role != "host" && role != "client") role = "auto";
+                if (my == null) { Respond(ctx, 200, "{\"ok\":false,\"error\":\"내 채널 ID 를 확인해 주세요\"}"); return; }
+                var name = f["partnerName"] ?? "";
+                plugin.MainThread.Enqueue(() =>
+                {
+                    plugin.Donations.SaveSettings(role, my, partner, name);
+                    plugin.Notice("치지직 설정을 저장했어요 (브라우저). 연결 중...");
+                });
+                Respond(ctx, 200, "{\"ok\":true}");
+            }
+            else if (path == "/status")
             {
                 Respond(ctx, 200, plugin.StatusJson);
             }
@@ -157,7 +206,7 @@ namespace ChaosDonation
             return d;
         }
 
-        static void Respond(HttpListenerContext ctx, int code, string json)
+        static void Respond(HttpListenerContext ctx, int code, string json, string contentType = "application/json; charset=utf-8")
         {
             try
             {
@@ -165,7 +214,8 @@ namespace ChaosDonation
                 res.StatusCode = code;
                 res.AddHeader("Access-Control-Allow-Origin", "*");
                 res.AddHeader("Access-Control-Allow-Headers", "Content-Type");
-                res.ContentType = "application/json; charset=utf-8";
+                res.ContentType = contentType;
+                res.AddHeader("Cache-Control", "no-store");
                 var bytes = Encoding.UTF8.GetBytes(json);
                 res.ContentLength64 = bytes.Length;
                 if (bytes.Length > 0) res.OutputStream.Write(bytes, 0, bytes.Length);

@@ -13,7 +13,7 @@ namespace ChaosDonation
     {
         public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
         public const string PluginName = "ChaosDonation";
-        public const string PluginVersion = "0.4.0";
+        public const string PluginVersion = "0.4.1";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -32,6 +32,7 @@ namespace ChaosDonation
         // 백그라운드(HTTP) 스레드 → 메인 스레드로 넘기는 대기열
         internal readonly ConcurrentQueue<EffectRequest> Pending = new ConcurrentQueue<EffectRequest>();
         internal volatile string StatusJson = "{\"ok\":true}";
+        internal readonly ConcurrentQueue<Action> MainThread = new ConcurrentQueue<Action>(); // 브라우저 조작판 → 메인 스레드
 
         CommandServer server;
         EffectManager effects;
@@ -80,7 +81,7 @@ namespace ChaosDonation
             try
             {
                 server.Start(Port.Value);
-                Log.LogInfo($"[ChaosDonation] 명령 서버 시작: http://127.0.0.1:{Port.Value}/");
+                Log.LogInfo($"[ChaosDonation] 명령 서버 시작 — 브라우저 조작판: http://127.0.0.1:{Port.Value}/");
             }
             catch (Exception e)
             {
@@ -96,6 +97,11 @@ namespace ChaosDonation
         // 게임이 BepInEx 관리 오브젝트를 지워도 계속 돌도록 별도 Runner 오브젝트가 호출
         internal void DoUpdate()
         {
+            while (MainThread.TryDequeue(out var act))
+            {
+                try { act(); }
+                catch (Exception e) { Log.LogError("[ChaosDonation] 조작판 요청 처리 오류: " + e); }
+            }
             while (Pending.TryDequeue(out var req))
             {
                 try
@@ -142,7 +148,7 @@ namespace ChaosDonation
             }
             var line = Donations.HasMyChannel
                 ? $"치지직({Donations.RoleName}): {Donations.MyStatus}"
-                : $"치지직: 채널 미설정 — {TestMenuKey.Value} 를 눌러 설정하세요";
+                : $"치지직: 채널 미설정 — {TestMenuKey.Value} 또는 브라우저 http://127.0.0.1:{Port.Value} 에서 설정하세요";
             if (!string.IsNullOrEmpty(Donations.PartnerStatus)) line += $"  /  {Donations.PartnerName}: {Donations.PartnerStatus}";
             float y = Screen.height * Mathf.Clamp01(OverlayY.Value) - 30f;
             var old = statusStyle.normal.textColor;
@@ -183,6 +189,7 @@ namespace ChaosDonation
             var help = new GUIStyle(GUI.skin.label) { wordWrap = true, fontSize = 12 };
             help.normal.textColor = new Color(0.8f, 0.85f, 0.9f);
 
+            GUILayout.Label($"마우스가 불편하면 브라우저로: http://127.0.0.1:{Port.Value}/", help);
             GUILayout.Label($"상태: 내 채널 {Donations.MyStatus}" + (string.IsNullOrEmpty(Donations.PartnerStatus) ? "" : $" / 상대 {Donations.PartnerStatus}"));
             GUILayout.Space(6);
 
