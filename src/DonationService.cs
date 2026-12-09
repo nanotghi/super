@@ -53,12 +53,25 @@ namespace ChaosDonation
         public string Role = "auto";             // 설정값: auto / solo / host / client
         public volatile string CurrentRole = "solo"; // 실제 적용 역할 (auto 면 게임 멀티 상태로 매 프레임 판단)
         public string MyChannelId = "";
-        public string PartnerChannelId = "";
-        public string PartnerName = "상대";
+        /// <summary>같이 하는 사람들 채널 (최대 4명 → 나 포함 5인 멀티)</summary>
+        internal sealed class Partner
+        {
+            public string Id;
+            public string Name;
+            public volatile string Status = "";
+        }
+        public const int MaxPartners = 4;
+        public List<Partner> Partners = new List<Partner>();
+
+        // 예전 코드 호환: 첫 번째 상대
+        public string PartnerChannelId => Partners.Count > 0 ? Partners[0].Id : "";
+        public string PartnerName => Partners.Count > 0 ? Partners[0].Name : "상대";
+        public string PartnersSignature => string.Join(",", Partners.Select(x => x.Id));
         public List<Rule> Rules = new List<Rule>();
 
         public volatile string MyStatus = "";
-        public volatile string PartnerStatus = "";
+        /// <summary>상대들 연결 상태 한 줄 요약 (없으면 빈 문자열)</summary>
+        public string PartnerStatus => string.Join("  /  ", Partners.Select(x => $"{x.Name}: {x.Status}"));
 
         public static string ConfigFilePath => Path.Combine(Paths.ConfigPath, FileName);
 
@@ -83,8 +96,24 @@ namespace ChaosDonation
                 var root = MiniJson.Parse(File.ReadAllText(path, Encoding.UTF8));
                 Role = (MiniJson.GetString(root, "role") ?? "auto").Trim().ToLowerInvariant();
                 MyChannelId = (MiniJson.GetString(root, "chzzkChannelId") ?? "").Trim();
-                PartnerChannelId = (MiniJson.GetString(root, "partnerChannelId") ?? "").Trim();
-                PartnerName = MiniJson.GetString(root, "partnerName") ?? "상대";
+                var partners = new List<Partner>();
+                if (MiniJson.Get(root, "partners") is List<object> plist)
+                    foreach (var po in plist)
+                    {
+                        var pid = ExtractChannelId(MiniJson.GetString(po, "id"));
+                        if (pid == null || partners.Any(x => x.Id == pid)) continue;
+                        var pn = MiniJson.GetString(po, "name");
+                        partners.Add(new Partner { Id = pid, Name = string.IsNullOrWhiteSpace(pn) ? $"상대{partners.Count + 1}" : pn.Trim() });
+                    }
+                // 예전 설정(상대 1명) 호환
+                var legacy = ExtractChannelId(MiniJson.GetString(root, "partnerChannelId"));
+                if (legacy != null && !partners.Any(x => x.Id == legacy))
+                {
+                    var ln = MiniJson.GetString(root, "partnerName");
+                    partners.Insert(0, new Partner { Id = legacy, Name = string.IsNullOrWhiteSpace(ln) ? "상대" : ln.Trim() });
+                }
+                if (partners.Count > MaxPartners) partners = partners.Take(MaxPartners).ToList();
+                Partners = partners;
 
                 var rules = new List<Rule>();
                 if (MiniJson.Get(root, "rules") is List<object> list)
@@ -115,10 +144,10 @@ namespace ChaosDonation
             {
                 var path = ConfigFilePath;
                 if (!File.Exists(path) || File.GetLastWriteTimeUtc(path) == _loadedWrite) return;
-                string mine = MyChannelId, partner = PartnerChannelId;
+                string mine = MyChannelId, partner = PartnersSignature;
                 if (Load())
                 {
-                    if (mine != MyChannelId || partner != PartnerChannelId)
+                    if (mine != MyChannelId || partner != PartnersSignature)
                     {
                         Reconnect();
                         _plugin.Notice("치지직 채널 설정이 바뀌어 다시 연결합니다");
@@ -198,23 +227,36 @@ namespace ChaosDonation
         {
             Dispose();
             MyStatus = "";
-            PartnerStatus = "";
             Start();
         }
 
         /// <summary>게임 안 설정 화면에서 저장: 파일의 해당 항목만 바꿔 금액표 등은 그대로 둠</summary>
-        public void SaveSettings(string role, string myId, string partnerId, string partnerName)
+        public void SaveSettings(string role, string myId, IList<KeyValuePair<string, string>> partners)
         {
             var path = ConfigFilePath;
             var text = File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : DefaultConfig;
             text = SetJsonString(text, "role", role);
             text = SetJsonString(text, "chzzkChannelId", string.IsNullOrEmpty(myId) ? "여기에_내_치지직_채널ID" : myId);
-            text = SetJsonString(text, "partnerChannelId", string.IsNullOrEmpty(partnerId) ? "" : partnerId);
-            text = SetJsonString(text, "partnerName", string.IsNullOrWhiteSpace(partnerName) ? "상대" : partnerName.Trim());
+            // 예전 단일 상대 항목은 비우고 partners 목록으로 저장
+            text = SetJsonString(text, "partnerChannelId", "");
+            text = SetJsonString(text, "partnerName", "");
+            var arr = new StringBuilder("[");
+            int n = 0;
+            foreach (var kv in partners)
+            {
+                if (string.IsNullOrEmpty(kv.Key) || n >= MaxPartners) continue;
+                if (n++ > 0) arr.Append(", ");
+                var name = string.IsNullOrWhiteSpace(kv.Value) ? $"상대{n}" : kv.Value.Trim();
+                arr.Append("{ \"id\": \"").Append(MiniJson.Escape(kv.Key)).Append("\", \"name\": \"").Append(MiniJson.Escape(name)).Append("\" }");
+            }
+            arr.Append(']');
+            var reArr = new Regex("\"partners\"\\s*:\\s*\\[[^\\]]*\\]");
+            if (reArr.IsMatch(text)) text = reArr.Replace(text, m => "\"partners\": " + arr, 1);
+            else text = text.Insert(text.IndexOf('{') + 1, "\n  \"partners\": " + arr + ",");
             File.WriteAllText(path, text, new UTF8Encoding(false));
             Load();
             Reconnect();
-            Plugin.Log.LogInfo($"[ChaosDonation] 설정 저장: 역할={role}, 내 채널={myId}, 상대 채널={partnerId}");
+            Plugin.Log.LogInfo($"[ChaosDonation] 설정 저장: 역할={role}, 내 채널={myId}, 같이 하는 사람 {Partners.Count}명");
         }
 
         static string SetJsonString(string json, string key, string value)
@@ -267,22 +309,24 @@ namespace ChaosDonation
                 Plugin.Log.LogWarning($"[ChaosDonation] {ConfigFilePath} 의 chzzkChannelId 에 내 치지직 채널 ID 를 넣어 주세요. (chzzk.naver.com/ 뒤 32자리)");
                 return;
             }
-            Listen(MyChannelId, false);
+            Listen(MyChannelId, null);
 
-            // 상대 채널: 방장이면 매장 효과 실행, 참가자/혼자면 알림(자막)만
-            if (!IsBlank(PartnerChannelId)) Listen(PartnerChannelId, true);
-            else if (Role == "host")
-                Plugin.Log.LogWarning("[ChaosDonation] 방장은 상대 치지직 채널도 넣어야 상대 채널 후원을 받을 수 있습니다.");
+            // 같이 하는 사람들 채널: 방장이면 매장 효과 실행, 참가자/혼자면 알림(자막)만
+            foreach (var p in Partners)
+            {
+                p.Status = "";
+                if (p.Id != MyChannelId) Listen(p.Id, p);
+            }
         }
 
-        private void Listen(string channelId, bool partner)
+        private void Listen(string channelId, Partner partner)
         {
-            var title = partner ? $"{PartnerName} 채널" : "내 채널";
+            var title = partner != null ? $"{partner.Name} 채널" : "내 채널";
             var client = new ChzzkChatClient(channelId);
             client.Log += msg => Plugin.Log.LogInfo($"[ChaosDonation] {title}: {msg}");
-            client.StatusChanged += s =>
+            client.StatusChanged += st =>
             {
-                if (partner) PartnerStatus = s; else MyStatus = s;
+                if (partner != null) partner.Status = st; else MyStatus = st;
             };
             client.DonationReceived += d =>
             {
@@ -350,6 +394,21 @@ namespace ChaosDonation
         /// <summary>백그라운드 스레드에서 호출될 수 있음 (Unity API 사용 안 함)</summary>
         public void OnDonation(Donation d, bool partner)
         {
+            OnDonation(d, partner ? 1 : 0);
+        }
+
+        /// <summary>테스트용: n 번째(1부터) 같이 하는 사람 채널 후원, 0 = 내 채널</summary>
+        public void OnDonation(Donation d, int partnerIndex)
+        {
+            if (partnerIndex <= 0) { OnDonation(d, (Partner)null); return; }
+            var p = partnerIndex <= Partners.Count ? Partners[partnerIndex - 1] : new Partner { Id = "test", Name = $"상대{partnerIndex}" };
+            OnDonation(d, p);
+        }
+
+        public void OnDonation(Donation d, Partner partnerInfo)
+        {
+            bool partner = partnerInfo != null;
+            string PartnerName = partnerInfo?.Name ?? "상대";
             var who = partner ? $"[{PartnerName} 채널] " : "";
             Plugin.Log.LogInfo($"[ChaosDonation] 💰 {who}{d.Nickname}  {d.Amount:N0}원  \"{d.Message}\"");
 
@@ -448,8 +507,7 @@ namespace ChaosDonation
         private const string DefaultConfig = @"{
   ""role"": ""auto"",
   ""chzzkChannelId"": ""여기에_내_치지직_채널ID"",
-  ""partnerChannelId"": ,
-  ""partnerName"": ""상대"",
+  ""partners"": [],
   ""rules"": [
     { ""amount"": 1000,  ""keyword"": ""!속도"",     ""effect"": ""slow"",              ""label"": ""이동속도 감소"", ""duration"": 30 },
     { ""amount"": 1500,  ""keyword"": ""!자석"",     ""effect"": ""magnet"",            ""label"": ""자석"",         ""count"": 10 },

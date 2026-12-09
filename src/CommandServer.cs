@@ -116,8 +116,10 @@ namespace ChaosDonation
                     IsTest = true,
                     ChannelId = "test",
                 };
-                bool partner = q["partner"] == "1" || q["partner"] == "true";
-                plugin.Donations.OnDonation(d, partner);
+                // partner=1..4 → n 번째 같이 하는 사람 채널 (true = 1)
+                int pi = 0;
+                if (q["partner"] == "true") pi = 1; else int.TryParse(q["partner"], out pi);
+                plugin.Donations.OnDonation(d, pi);
                 Respond(ctx, 200, "{\"ok\":true}");
             }
             else if (path == "/dump")
@@ -162,14 +164,18 @@ namespace ChaosDonation
                 using (var sr = new StreamReader(req.InputStream, Encoding.UTF8)) body = sr.ReadToEnd();
                 var f = ParseQuery(body);
                 var my = DonationService.ExtractChannelId(f["my"]);
-                var partner = DonationService.ExtractChannelId(f["partner"]) ?? "";
+                var partners = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, string>>();
+                for (int i = 1; i <= DonationService.MaxPartners; i++)
+                {
+                    var pid = DonationService.ExtractChannelId(f["p" + i]);
+                    if (pid != null) partners.Add(new System.Collections.Generic.KeyValuePair<string, string>(pid, f["n" + i] ?? ""));
+                }
                 var role = (f["role"] ?? "auto").ToLowerInvariant();
                 if (role != "auto" && role != "solo" && role != "host" && role != "client") role = "auto";
                 if (my == null) { Respond(ctx, 200, "{\"ok\":false,\"error\":\"내 채널 ID 를 확인해 주세요\"}"); return; }
-                var name = f["partnerName"] ?? "";
                 plugin.MainThread.Enqueue(() =>
                 {
-                    plugin.Donations.SaveSettings(role, my, partner, name);
+                    plugin.Donations.SaveSettings(role, my, partners);
                     plugin.Notice("치지직 설정을 저장했어요 (브라우저). 연결 중...");
                 });
                 Respond(ctx, 200, "{\"ok\":true}");

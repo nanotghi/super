@@ -13,7 +13,7 @@ namespace ChaosDonation
     {
         public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
         public const string PluginName = "ChaosDonation";
-        public const string PluginVersion = "0.4.1";
+        public const string PluginVersion = "0.5.0";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -27,6 +27,7 @@ namespace ChaosDonation
         internal bool TestMenuOpen;
         Vector2 testMenuScroll;
         internal ConfigEntry<bool> ShowOverlay;
+        internal ConfigEntry<int> MaxPlayers;
         internal ConfigEntry<float> OverlayY;
 
         // 백그라운드(HTTP) 스레드 → 메인 스레드로 넘기는 대기열
@@ -51,6 +52,8 @@ namespace ChaosDonation
                 "상품 오브젝트에 붙은 컴포넌트 이름 (쉼표로 구분). 비워 두면 '작은 물리 물체'를 상품으로 봅니다. F8 덤프에서 찾은 이름을 넣으면 정확해집니다.");
             SpeedKeywords = Config.Bind("Game", "SpeedFieldKeywords", "speed,walk,run,sprint,move",
                 "플레이어 스크립트에서 이동속도로 볼 float 변수 이름에 들어가는 단어");
+            MaxPlayers = Config.Bind("Multiplayer", "MaxPlayers", 4,
+                "멀티 최대 인원. 4 = 게임 기본. 5 로 바꾸면 5인 멀티 (모든 참가자가 같은 값이어야 입장 가능, 게임 재시작 필요)");
             SlowFactor = Config.Bind("Effects", "SlowFactor", 0.5f,
                 "이동속도 감소 배율 (0.5 = 절반 속도)");
             TestMenuKey = Config.Bind("Debug", "TestMenuKey", KeyCode.F9,
@@ -69,6 +72,7 @@ namespace ChaosDonation
             runnerGo.AddComponent<Runner>().P = this;
 
             GameApi.Init();
+            PlayerLimit.Init(MaxPlayers.Value);
             effects = new EffectManager(this);
 
             // 치지직 후원 연결 (예전 Node connector 역할)
@@ -149,7 +153,7 @@ namespace ChaosDonation
             var line = Donations.HasMyChannel
                 ? $"치지직({Donations.RoleName}): {Donations.MyStatus}"
                 : $"치지직: 채널 미설정 — {TestMenuKey.Value} 또는 브라우저 http://127.0.0.1:{Port.Value} 에서 설정하세요";
-            if (!string.IsNullOrEmpty(Donations.PartnerStatus)) line += $"  /  {Donations.PartnerName}: {Donations.PartnerStatus}";
+            if (!string.IsNullOrEmpty(Donations.PartnerStatus)) line += $"  /  {Donations.PartnerStatus}";
             float y = Screen.height * Mathf.Clamp01(OverlayY.Value) - 30f;
             var old = statusStyle.normal.textColor;
             statusStyle.normal.textColor = new Color(0f, 0f, 0f, 0.85f);
@@ -176,7 +180,15 @@ namespace ChaosDonation
         };
 
         int menuTab = 1;
-        string inMy = "", inPartner = "", inPartnerName = "", inRole = "auto", searchText = "", searchStatus = "";
+        string inMy = "", inRole = "auto", searchText = "", searchStatus = "";
+        readonly string[] inPartner = { "", "", "", "" };
+        readonly string[] inPartnerName = { "", "", "", "" };
+
+        int FirstEmptyPartnerSlot()
+        {
+            for (int i = 0; i < inPartner.Length; i++) if (string.IsNullOrWhiteSpace(inPartner[i])) return i;
+            return inPartner.Length - 1;
+        }
         volatile List<DonationService.ChannelInfo> searchResults;
 
         static string Paste()
@@ -190,7 +202,7 @@ namespace ChaosDonation
             help.normal.textColor = new Color(0.8f, 0.85f, 0.9f);
 
             GUILayout.Label($"마우스가 불편하면 브라우저로: http://127.0.0.1:{Port.Value}/", help);
-            GUILayout.Label($"상태: 내 채널 {Donations.MyStatus}" + (string.IsNullOrEmpty(Donations.PartnerStatus) ? "" : $" / 상대 {Donations.PartnerStatus}"));
+            GUILayout.Label($"상태: 내 채널 {Donations.MyStatus}" + (string.IsNullOrEmpty(Donations.PartnerStatus) ? "" : $" / {Donations.PartnerStatus}"));
             GUILayout.Space(6);
 
             // ---- 내 채널 ----
@@ -231,26 +243,28 @@ namespace ChaosDonation
                 foreach (var c in results)
                 {
                     GUILayout.BeginHorizontal();
-                    GUILayout.Label($"{c.Name}{(c.Live ? " [방송중]" : "")}  (팔로워 {c.Followers:N0})", help, GUILayout.Width(w - 200));
+                    GUILayout.Label($"{c.Name}{(c.Live ? " [방송중]" : "")}  (팔로워 {c.Followers:N0})", help, GUILayout.Width(w - 250));
                     if (GUILayout.Button("내 채널", GUILayout.Width(70))) inMy = c.Id;
-                    if (GUILayout.Button("상대", GUILayout.Width(60))) { inPartner = c.Id; inPartnerName = c.Name; }
+                    if (GUILayout.Button("같이 하는 사람", GUILayout.Width(110))) { int k = FirstEmptyPartnerSlot(); inPartner[k] = c.Id; inPartnerName[k] = c.Name; }
                     GUILayout.EndHorizontal();
                 }
 
-            // ---- 상대 채널 ----
+            // ---- 같이 하는 사람들 ----
             GUILayout.Space(6);
-            GUILayout.Label("■ 같이 하는 사람 채널 (2인 멀티일 때만)");
-            GUILayout.Label("혼자 하면 비워 두세요. 두 사람 모두 서로의 채널을 넣으면 됩니다.", help);
-            GUILayout.BeginHorizontal();
-            inPartner = GUILayout.TextField(inPartner ?? "", GUILayout.Height(26));
-            if (GUILayout.Button("붙여넣기", GUILayout.Width(80), GUILayout.Height(26))) inPartner = Paste();
-            if (GUILayout.Button("지우기", GUILayout.Width(60), GUILayout.Height(26))) { inPartner = ""; inPartnerName = ""; }
-            GUILayout.EndHorizontal();
-            if (!string.IsNullOrWhiteSpace(inPartner)) ShowIdCheck(inPartner, help);
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("상대 이름", GUILayout.Width(70));
-            inPartnerName = GUILayout.TextField(inPartnerName ?? "", GUILayout.Height(24));
-            GUILayout.EndHorizontal();
+            GUILayout.Label($"■ 같이 하는 사람 채널 (멀티일 때, 최대 {DonationService.MaxPartners}명)");
+            GUILayout.Label("혼자 하면 비워 두세요. 모두가 '나를 뺀 나머지 사람' 채널을 넣으면 됩니다.", help);
+            for (int i = 0; i < inPartner.Length; i++)
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.Label($"{i + 1}.", GUILayout.Width(18));
+                inPartner[i] = GUILayout.TextField(inPartner[i] ?? "", GUILayout.Height(24));
+                inPartnerName[i] = GUILayout.TextField(inPartnerName[i] ?? "", GUILayout.Width(90), GUILayout.Height(24));
+                if (GUILayout.Button("붙여넣기", GUILayout.Width(70), GUILayout.Height(24))) inPartner[i] = Paste();
+                if (GUILayout.Button("×", GUILayout.Width(26), GUILayout.Height(24))) { inPartner[i] = ""; inPartnerName[i] = ""; }
+                GUILayout.EndHorizontal();
+                if (!string.IsNullOrWhiteSpace(inPartner[i])) ShowIdCheck(inPartner[i], help);
+            }
+            GUILayout.Label("왼쪽 칸: 채널 주소/ID · 오른쪽 칸: 이름(알림에 표시)", help);
 
             // ---- 역할 ----
             GUILayout.Space(6);
@@ -266,15 +280,24 @@ namespace ChaosDonation
             if (GUILayout.Button("저장하고 연결", GUILayout.Height(38)))
             {
                 var my = DonationService.ExtractChannelId(inMy);
-                var partner = DonationService.ExtractChannelId(inPartner);
+                var partners = new List<KeyValuePair<string, string>>();
+                int bad = -1;
+                for (int i = 0; i < inPartner.Length; i++)
+                {
+                    if (string.IsNullOrWhiteSpace(inPartner[i])) continue;
+                    var pid = DonationService.ExtractChannelId(inPartner[i]);
+                    if (pid == null) { bad = i; break; }
+                    partners.Add(new KeyValuePair<string, string>(pid, inPartnerName[i]));
+                }
                 if (my == null) Notice("내 채널 주소(또는 ID)를 확인해 주세요");
-                else if (!string.IsNullOrWhiteSpace(inPartner) && partner == null) Notice("상대 채널 주소(또는 ID)를 확인해 주세요");
+                else if (bad >= 0) Notice($"{bad + 1}번 같이 하는 사람 채널 주소(또는 ID)를 확인해 주세요");
                 else
                 {
                     try
                     {
-                        Donations.SaveSettings(inRole, my, partner ?? "", inPartnerName);
-                        inMy = my; inPartner = partner ?? "";
+                        Donations.SaveSettings(inRole, my, partners);
+                        inMy = my;
+                        FillPartnerInputs();
                         Notice("치지직 설정을 저장했어요. 연결 중...");
                     }
                     catch (Exception e)
@@ -294,6 +317,16 @@ namespace ChaosDonation
             GUILayout.Label(id != null ? "○ 채널 ID 확인: " + id : "× 채널 ID(32자리)를 찾을 수 없어요", help);
         }
 
+        void FillPartnerInputs()
+        {
+            for (int i = 0; i < inPartner.Length; i++)
+            {
+                var p = i < Donations.Partners.Count ? Donations.Partners[i] : null;
+                inPartner[i] = p?.Id ?? "";
+                inPartnerName[i] = p?.Name ?? "";
+            }
+        }
+
         internal void SetTestMenu(bool open)
         {
             TestMenuOpen = open;
@@ -301,8 +334,7 @@ namespace ChaosDonation
             {
                 // 설정 칸을 현재 값으로 채움
                 inMy = Donations.HasMyChannel ? Donations.MyChannelId : "";
-                inPartner = Donations.PartnerChannelId ?? "";
-                inPartnerName = Donations.PartnerName ?? "";
+                FillPartnerInputs();
                 inRole = Donations.Role;
                 if (!Donations.HasMyChannel) menuTab = 0;
             }
