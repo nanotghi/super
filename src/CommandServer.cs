@@ -189,6 +189,15 @@ namespace ChaosDonation
                 });
                 Respond(ctx, 200, "{\"ok\":true}");
             }
+            else if (path == "/api/map-reset" && req.HttpMethod == "POST")
+            {
+                plugin.MainThread.Enqueue(() =>
+                {
+                    if (GameApi.MapReset(out var err)) plugin.Notice("맵 초기화를 시작했어요 (레벨·진행도 처음으로)");
+                    else plugin.Notice("맵 초기화 실패: " + err);
+                });
+                Respond(ctx, 200, "{\"ok\":true}");
+            }
             else if (path == "/status")
             {
                 Respond(ctx, 200, plugin.StatusJson);

@@ -116,6 +116,7 @@ button.sm{padding:6px 9px;font-size:13px}
 <div id=""presets"" style=""margin-top:10px""></div>
 <div class=""hint"" id=""donhint""></div>
 <div class=""row"" style=""margin-top:10px""><button class=sm onclick=""resetRules()"">금액표를 모드 기본값으로 바꾸기</button><span class=hint>채널·역할 설정은 그대로, 이전 파일은 ChaosDonation.json.bak 으로 보관</span></div>
+<div class=""row"" style=""margin-top:14px""><button class=sm style=""border-color:#e5484d;color:#ff8b8e"" onclick=""mapReset()"">맵 초기화 (게임 기능)</button><span class=hint>지금 맵의 레벨·진행도·진열을 처음 상태로 되돌림 (되돌릴 수 없음) · 혼자 플레이에서만</span></div>
 </section>
 <section class=""wide"">
 <h2>효과 바로 실행</h2>
@@ -166,6 +167,7 @@ async function save(){const my=cid($('my').value);if(!my){toast('내 채널 주�
  const body=new URLSearchParams({role:selRole,my});
  for(let i=1;i<=NP;i++){const v=$('p'+i).value.trim();if(!v)continue;const id=cid(v);if(!id){toast(i+'번 같이 하는 사람 채널을 확인해 주세요');return}body.append('p'+i,id);body.append('n'+i,$('n'+i).value)}
  const r=await (await fetch('/api/settings',{method:'POST',body})).json();toast(r.ok?'저장했어요. 연결 중...':'저장 실패: '+(r.error||''));inited=false;lastBtnKey='';setTimeout(refresh,800)}
+async function mapReset(){if(!confirm('지금 맵을 처음 상태로 초기화할까요?\n레벨·진행도·진열이 모두 처음으로 돌아가고 되돌릴 수 없어요.'))return;if(!confirm('정말 맵을 초기화할까요?'))return;await fetch('/api/map-reset',{method:'POST'});toast('맵 초기화 요청 보냄 · 게임 화면 알림을 확인하세요')}
 async function resetRules(){if(!confirm('금액표(후원 금액별 효과)를 모드 기본값으로 바꿀까요?'))return;const r=await (await fetch('/api/reset-rules',{method:'POST'})).json();toast(r.ok?'금액표를 기본값으로 바꿨어요':'실패: '+(r.error||''));lastBtnKey='';setTimeout(refresh,800)}
 drawPartnerRows();drawRoles();refresh();setInterval(refresh,1000);
 </script></body></html>";

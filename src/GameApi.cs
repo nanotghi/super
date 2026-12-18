@@ -238,6 +238,29 @@ namespace ChaosDonation
         static object Multi => CoreGet(pMulti) is Object o && o != null ? o : null;
         static object Events => CoreGet(pEvent) is Object o && o != null ? o : null;
 
+        /// <summary>게임 자체 기능 '맵 초기화' (설정 메뉴의 맵 초기화와 같음). 멀티 중에는 게임이 막아 둠</summary>
+        public static bool MapReset(out string error)
+        {
+            error = null;
+            try
+            {
+                var tPolicy = AccessTools.TypeByName("MultiplayerPersistencePolicy");
+                var pCan = tPolicy != null ? AccessTools.Property(tPolicy, "CanMutateAuthoritativeWorld") : null;
+                if (pCan != null && !(bool)pCan.GetValue(null))
+                {
+                    error = "멀티 중에는 게임이 맵 초기화를 막아 둬요. 혼자 플레이로 들어가서 해 주세요";
+                    return false;
+                }
+                var m = tData != null ? AccessTools.Method(tData, "CompleteResetToScatterState") : null;
+                var data = tData != null ? UnityEngine.Object.FindObjectOfType(tData) : null;
+                if (m == null || data == null) { error = "게임의 맵 초기화 기능을 찾지 못했어요 (게임 업데이트?)"; return false; }
+                m.Invoke(data, null);
+                Plugin.Log.LogInfo("[ChaosDonation] 게임 맵 초기화 실행");
+                return true;
+            }
+            catch (Exception e) { error = e.InnerException?.Message ?? e.Message; return false; }
+        }
+
         public static bool IsHost => Multi is object m && pIsHost != null && (bool)pIsHost.GetValue(m);
         public static bool IsClient => Multi is object m && pIsClient != null && (bool)pIsClient.GetValue(m);
 
