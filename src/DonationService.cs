@@ -212,19 +212,26 @@ namespace ChaosDonation
         }
 
         /// <summary>메인 스레드에서 매 프레임 호출: role=auto 면 게임의 멀티 상태로 역할 결정</summary>
+        bool roleMismatchWarned;
         public void UpdateRole()
         {
-            if (Role != "auto") { CurrentRole = Role; return; }
-            string r = "solo";
+            // 게임이 실제로 방장/참가자라고 알려 주면 그걸 따름 (설정에서 역할을 잘못 고정해 둬도 매장 효과가 사라지지 않게)
+            string game = null;
             try
             {
                 if (GameApi.Available)
                 {
-                    if (GameApi.IsHost) r = "host";
-                    else if (GameApi.IsClient) r = "client";
+                    if (GameApi.IsHost) game = "host";
+                    else if (GameApi.IsClient) game = "client";
                 }
             }
             catch { }
+            string r = game ?? (Role != "auto" ? Role : "solo");
+            if (game != null && Role != "auto" && Role != game && !roleMismatchWarned)
+            {
+                roleMismatchWarned = true;
+                Plugin.Log.LogWarning($"[ChaosDonation] 설정 역할은 {Role} 인데 게임에선 {game} → 게임 기준으로 동작");
+            }
             if (r != CurrentRole)
             {
                 Plugin.Log.LogInfo($"[ChaosDonation] 역할 자동 변경: {CurrentRole} → {r}");

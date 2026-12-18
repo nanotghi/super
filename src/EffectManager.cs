@@ -501,10 +501,13 @@ namespace ChaosDonation
         void StartStoreReset(string id, string label, string user, float duration)
         {
             if (active.Exists(a => a.Id == id)) return; // 이미 진행 중이면 무시
+            shelfPullUntil = float.MaxValue;
             var all = new List<GameObject>();
             float nextScan = 0f;
             int burstPerTick = 1;
             int flung = 0;
+            var flungList = new List<GameObject>();
+            float hardEnd = Time.time + duration + 120f; // 아무리 늦어도 이때는 끝냄
             void Rescan()
             {
                 all.Clear();
@@ -529,6 +532,8 @@ namespace ChaosDonation
             {
                 // 다 날렸으면 1초마다 다시 훑어서, 그 사이 다시 진열된 물건도 날림
                 if (all.Count == 0 && Time.time >= nextScan) Rescan();
+                // 아직 못 날린 물건이 남았으면 다 날릴 때까지 끝내지 않음 (멀티는 초당 조작 수 제한으로 늦어짐)
+                if (all.Count > 0 && e.EndTime - Time.time < 0.5f && Time.time < hardEnd) e.EndTime = Time.time + 0.5f;
                 int perTick = burstPerTick;
                 for (int n = 0; n < perTick && all.Count > 0; n++)
                 {
@@ -545,10 +550,10 @@ namespace ChaosDonation
                         var gp = go.transform.position;
                         var launch = new Vector3(gp.x, Mathf.Max(gp.y, storeTopY) + UnityEngine.Random.Range(0.3f, 1.0f), gp.z);
                         vel = ArcToRandomFloor(launch, vel.y); // 하늘로 솟았다가 매장 바닥 무작위 위치에 떨어지는 궤도
-                        if (GameApi.ScatterFromShelf(GameApi.PropOf(go), vel, launch)) { flung++; TrackStray(go); }
+                        if (GameApi.ScatterFromShelf(GameApi.PropOf(go), vel, launch)) { flung++; TrackStray(go); flungList.Add(go); }
                         continue;
                     }
-                    TrackStray(go);
+                    TrackStray(go); flungList.Add(go);
                     var rb = GameRefs.EnsurePhysics(go);
                     var up0 = go.transform.position; up0.y = Mathf.Max(up0.y, storeTopY + 0.5f);
                     rb.position = up0; go.transform.position = up0;
@@ -556,7 +561,21 @@ namespace ChaosDonation
                     rb.AddTorque(UnityEngine.Random.insideUnitSphere * 3f, ForceMode.VelocityChange);
                     flung++;
                 }
-            }, e => Plugin.Log.LogInfo($"[ChaosDonation] 매장 초기화 끝: 물건 {flung}개 날림"));
+            }, e =>
+            {
+                // 효과 시간이 끝나도 날아간 물건은 한동안 계속 지켜보며 선반·매장 밖에 멈춘 것을 바닥으로 내림
+                float until = Time.time + (GameApi.InMultiplayer ? 90f : 30f);
+                shelfPullUntil = Time.time + (GameApi.InMultiplayer ? 20f : 8f);
+                strays.RemoveAll(kv => kv.Key == null);
+                var tracked = new HashSet<GameObject>();
+                for (int i = 0; i < strays.Count; i++)
+                {
+                    tracked.Add(strays[i].Key);
+                    if (strays[i].Value < until) strays[i] = new KeyValuePair<GameObject, float>(strays[i].Key, until);
+                }
+                foreach (var g in flungList) if (g != null && !tracked.Contains(g)) strays.Add(new KeyValuePair<GameObject, float>(g, until));
+                Plugin.Log.LogInfo($"[ChaosDonation] 매장 초기화 끝: 물건 {flung}개 날림 (남은 선반 물건 {all.Count}개), 떨어진 물건 {until - Time.time:0}초 더 정리");
+            });
         }
 
         // ---------- 매장 밖으로 날아간 물건 → 매장 안 무작위 위치에 다시 떨굼 ----------
@@ -565,6 +584,7 @@ namespace ChaosDonation
         float storeFloorY, storeTopY;
         readonly List<KeyValuePair<GameObject, float>> strays = new List<KeyValuePair<GameObject, float>>();
         float nextStrayCheck;
+        float shelfPullUntil; // 이때까지는 날아가다 선반에 올라간 물건도 바닥으로 내림 (그 뒤엔 사람이 진열한 걸로 봄)
 
         void SetStoreArea(List<GameObject> shelved)
         {
@@ -641,16 +661,23 @@ namespace ChaosDonation
                 var go = strays[i].Key;
                 if (go == null || !go.activeInHierarchy || now > strays[i].Value) { strays.RemoveAt(i); continue; }
                 if (!OutsideStore(go)) continue;
+                bool shelved = false;
                 if (GameApi.Available)
                 {
                     var prop = GameApi.PropOf(go);
-                    if (prop == null || GameApi.IsOnShelf(prop) || GameApi.InInventory(prop)) { strays.RemoveAt(i); continue; }
+                    if (prop == null || GameApi.InInventory(prop)) { strays.RemoveAt(i); continue; } // 사람이 집어 듦
+                    shelved = GameApi.IsOnShelf(prop); // 날아가다 선반에 닿아 게임이 자동 진열한 물건
+                    if (shelved && now > shelfPullUntil) { strays.RemoveAt(i); continue; } // 초기화 끝나고 한참 뒤 = 사람이 진열함
                 }
                 if (GameApi.Available && !GameApi.HasWorldBudget) break; // 멀티: 다음 차례에
                 var to = RandomPointInStore();
                 var rb = go.GetComponent<Rigidbody>();
                 var v = Vector3.down * 1f;
-                if (GameApi.Available) { if (!GameApi.MoveLoose(GameApi.PropOf(go), to, v)) break; }
+                if (GameApi.Available)
+                {
+                    if (shelved) { if (!GameApi.ScatterFromShelf(GameApi.PropOf(go), v, to)) break; } // 선반에서 빼서 바닥으로
+                    else if (!GameApi.MoveLoose(GameApi.PropOf(go), to, v)) break;
+                }
                 else go.transform.position = to;
                 if (rb != null) { rb.position = to; rb.velocity = v; rb.angularVelocity = Vector3.zero; }
                 moved++;
