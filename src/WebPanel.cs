@@ -31,6 +31,7 @@ namespace ChaosDonation
             }
             sb.Append("],");
             sb.Append("\"myStatus\":\"").Append(MiniJson.Escape(d.MyStatus ?? "")).Append("\",");
+            sb.Append("\"net\":\"").Append(MiniJson.Escape(NetSync.Status ?? "")).Append("\",");
 
             sb.Append("\"game\":").Append(p.StatusJson).Append(',');
 
@@ -157,7 +158,7 @@ async function refresh(){
  try{st=await get('/api/state');$('conn').innerHTML='<span class=ok>게임 연결됨</span>'}catch(e){$('conn').innerHTML='<span class=err>게임과 연결 안 됨 (게임이 켜져 있나요?)</span>';return}
  $('ver').textContent='v'+st.version+(st.maxPlayers>4?' · '+st.maxPlayers+'인 멀티':'');$('role').textContent='역할: '+st.roleName;
  $('mys').innerHTML=`<span class=""${cls(st.myStatus)}"">${esc(st.myStatus||'-')}</span>`;
- $('pts').innerHTML=st.partners.map(p=>`<span class=""pill"">${esc(p.name)}: <span class=""${cls(p.status)}"">${esc(p.status||'-')}</span></span>`).join(' ');
+ $('pts').innerHTML=st.partners.map(p=>`<span class=""pill"">${esc(p.name)}: <span class=""${cls(p.status)}"">${esc(p.status||'-')}</span></span>`).join(' ')+(st.net?` <span class=""pill""><span class=""${/응답 없음/.test(st.net)?'err':'ok'}"">${esc(st.net)}</span></span>`:'');
  if(!inited){inited=true;$('my').value=st.myChannelId;chk('my');selRole=st.role;drawRoles();
   for(let i=1;i<=NP;i++){const p=st.partners[i-1];$('p'+i).value=p?p.id:'';$('n'+i).value=p?p.name:'';chk('p'+i)}
   drawModes();

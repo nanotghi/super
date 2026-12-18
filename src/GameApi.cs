@@ -40,7 +40,8 @@ namespace ChaosDonation
 
         static Type tPlayer, tProp, tShelf, tSlot, tCore, tPropRuntime, tData;
         static FieldInfo fCoreInstance, fInventory, fPickupDuration, fAdditionalCoroutine;
-        static PropertyInfo pEvent, pMulti, pPropMgr, pLayoutId, pOnShelf, pCurrentSlot, pIsHost, pIsClient;
+        static PropertyInfo pEvent, pMulti, pPropMgr, pLayoutId, pOnShelf, pCurrentSlot, pIsHost, pIsClient, pLocalSteamId, pHostSteamId;
+        static FieldInfo fTransportPeers;
         static MethodInfo mThrow, mTakePlaced, mTriggerGameInfo, mNotifyWorld, mPrepareThrow, mCollectActive, mIsLoose;
         static MethodInfo mThrowHeld, mShelfCheck, mSameSearch, mAutoPlace, mSortInv, mRequestSame;
         static MethodInfo mRebuildShelfCands, mCollectShelves, mAutoPlaceOnShelf;
@@ -84,6 +85,9 @@ namespace ChaosDonation
                 var tMulti = AccessTools.TypeByName("MultiplayerManager");
                 pIsHost = AccessTools.Property(tMulti, "IsHost");
                 pIsClient = AccessTools.Property(tMulti, "IsClient");
+                pLocalSteamId = AccessTools.Property(tMulti, "LocalSteamId");
+                pHostSteamId = AccessTools.Property(tMulti, "HostSteamId");
+                fTransportPeers = AccessTools.Field(tMulti, "transportAuthorizedPeers");
                 mNotifyWorld = AccessTools.Method(tMulti, "NotifyHostWorldChanged");
                 mPrepareThrow = AccessTools.Method(tMulti, "PrepareAuthoritativeThrowCollision");
 
@@ -287,14 +291,34 @@ namespace ChaosDonation
             return true;
         }
 
-        /// <summary>멀티의 다른 사람 캐릭터 위치. name 과 스팀 닉네임이 맞으면 그 사람, 다른 사람이 한 명뿐이면 그 사람</summary>
-        public static Transform FindRemotePlayer(string name)
+        /// <summary>멀티의 다른 사람 캐릭터 위치. name 과 스팀 닉네임이 맞으면 그 사람, 다른 사람이 한 명뿐이면 그 사람. "#스팀ID" 도 됨</summary>
+        public static Transform FindRemotePlayer(string name) => FindRemoteView(name)?.transform;
+
+        static Type tRemoteView;
+        static PropertyInfo pRemoteName, pRemotePeer;
+
+        static Object[] RemoteViews()
         {
-            var t = AccessTools.TypeByName("RemotePlayerView");
-            if (t == null) return null;
-            var views = UnityEngine.Object.FindObjectsOfType(t);
-            if (views == null || views.Length == 0) return null;
-            var pName = AccessTools.Property(t, "DisplayName");
+            if (tRemoteView == null)
+            {
+                tRemoteView = AccessTools.TypeByName("RemotePlayerView");
+                if (tRemoteView == null) return new Object[0];
+                pRemoteName = AccessTools.Property(tRemoteView, "DisplayName");
+                pRemotePeer = AccessTools.Property(tRemoteView, "PeerId");
+            }
+            return Object.FindObjectsOfType(tRemoteView) ?? new Object[0];
+        }
+
+        public static Component FindRemoteView(string name)
+        {
+            var views = RemoteViews();
+            if (views.Length == 0) return null;
+            if (name != null && name.StartsWith("#") && ulong.TryParse(name.Substring(1), out var wantId))
+            {
+                foreach (var o in views)
+                    if (o is Component c && c != null && pRemotePeer != null && (ulong)pRemotePeer.GetValue(c) == wantId) return c;
+                return null;
+            }
             string Norm(string x) => (x ?? "").Replace(" ", "").ToLowerInvariant();
             var want = Norm(name);
             Component only = null; int count = 0;
@@ -303,10 +327,35 @@ namespace ChaosDonation
                 var c = o as Component;
                 if (c == null || !c.gameObject.activeInHierarchy) continue;
                 count++; only = c;
-                var dn = Norm(pName?.GetValue(c) as string);
-                if (want.Length > 0 && dn.Length > 0 && (dn.Contains(want) || want.Contains(dn))) return c.transform;
+                var dn = Norm(pRemoteName?.GetValue(c) as string);
+                if (want.Length > 0 && dn.Length > 0 && (dn.Contains(want) || want.Contains(dn))) return c;
             }
-            return count == 1 ? only.transform : null;
+            return count == 1 ? only : null;
+        }
+
+        /// <summary>이름(또는 한 명뿐이면 그 사람)에 맞는 다른 사람의 스팀 ID (없으면 0)</summary>
+        public static ulong FindRemotePeerId(string name)
+        {
+            var v = FindRemoteView(name);
+            return v != null && pRemotePeer != null ? (ulong)pRemotePeer.GetValue(v) : 0UL;
+        }
+
+        /// <summary>스팀 ID 의 게임 속 닉네임 (모르면 빈 문자열)</summary>
+        public static string RemotePlayerName(ulong peerId)
+        {
+            var v = FindRemoteView("#" + peerId);
+            return v != null ? (pRemoteName?.GetValue(v) as string ?? "") : "";
+        }
+
+        public static ulong LocalSteamId => Multi is object m && pLocalSteamId != null ? (ulong)pLocalSteamId.GetValue(m) : 0UL;
+        public static ulong HostSteamId => Multi is object m && pHostSteamId != null ? (ulong)pHostSteamId.GetValue(m) : 0UL;
+
+        /// <summary>게임이 P2P 통신을 허락한 상대들 (방장 PC: 참가자 전부, 참가자 PC: 방장)</summary>
+        public static List<ulong> TransportPeers()
+        {
+            var list = new List<ulong>();
+            if (Multi is object m && fTransportPeers?.GetValue(m) is HashSet<ulong> hs) list.AddRange(hs);
+            return list;
         }
 
         public static bool IsHost => Multi is object m && pIsHost != null && (bool)pIsHost.GetValue(m);

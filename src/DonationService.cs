@@ -516,6 +516,8 @@ namespace ChaosDonation
             string owner = partner ? PartnerName : "내";
             string tag = d.IsTest ? "[테스트] " : "";
             string boxText = "";
+            // 같은 후원이면 어느 PC 에서 받아도 같은 값 → 랜덤박스 결과 일치, 방장 PC 에서 두 번 실행 방지
+            string dkey = d.IsTest ? null : $"{d.ChannelId}|{d.MsgTime}|{d.Uid ?? d.Nickname}|{d.Amount}|{d.Message}";
             Plugin.Log.LogInfo($"[ChaosDonation] 💰 {who}{d.Nickname}  {d.Amount:N0}원  \"{d.Message}\"");
 
             var rule = PickRule(d.Amount, d.Message);
@@ -530,10 +532,8 @@ namespace ChaosDonation
 
             if (rule.Box != null)
             {
-                // 두 PC 가 같은 후원을 받으면 같은 값 → 랜덤박스 결과 일치
-                var seed = d.IsTest ? null : $"{d.ChannelId}|{d.MsgTime}|{d.Uid ?? d.Nickname}|{d.Amount}|{d.Message}";
                 var boxName = rule.Label;
-                rule = OpenBox(rule, seed);
+                rule = OpenBox(rule, dkey);
                 if (rule == null) return;
                 Plugin.Log.LogInfo($"[ChaosDonation]    🎁 {boxName} 개봉! → {rule.Label}");
                 boxText = $"🎁{boxName} → ";
@@ -542,15 +542,40 @@ namespace ChaosDonation
 
             Plugin.Log.LogInfo($"[ChaosDonation]    → {rule.Label} ({rule.Effect})");
             bool isWorld = WorldEffects.Contains(rule.Effect);
+            string summary = $"{tag}{owner} 채널 · {d.Nickname} {d.Amount:N0}원 → {boxText}{rule.Label}";
 
             switch (CurrentRole)
             {
                 case "host":
                     if (!partner) { FeedResult("이 PC(방장)에서 실행"); Send(rule, d.Nickname, d.Message); return; }
                     // 상대 채널 후원: 매장 효과만 여기서 실행 (개인 효과는 상대 PC 가 실행)
-                    if (isWorld) { FeedResult("이 PC(방장)에서 매장 효과 실행"); Send(rule, $"{d.Nickname}@{PartnerName}", d.Message, PartnerName); return; }
+                    if (isWorld)
+                    {
+                        if (!MarkHandled(dkey)) { Plugin.Log.LogInfo("[ChaosDonation]    ↪ 참가자 PC 가 먼저 보내서 이미 실행한 후원 → 건너뜀"); return; }
+                        FeedResult("이 PC(방장)에서 매장 효과 실행");
+                        Send(rule, $"{d.Nickname}@{PartnerName}", d.Message, PartnerName);
+                        return;
+                    }
                     Plugin.Log.LogInfo("[ChaosDonation]    ↪ 상대 캐릭터 효과 — 상대 PC 에서 실행됨");
-                    FeedResult(d.IsTest ? $"{PartnerName} 캐릭터 효과 (테스트라 {PartnerName} PC 는 모름)" : $"{PartnerName} PC 에서 {PartnerName} 캐릭터에 실행");
+                    if (d.IsTest)
+                    {
+                        // 테스트: 그 사람 PC 모드와 연결돼 있으면 그 PC 로 보내서 실제로 실행
+                        var treq = MakeRequest(rule, d.Nickname, d.Message);
+                        _plugin.MainThread.Enqueue(() =>
+                        {
+                            ulong peer = GameApi.Available ? GameApi.FindRemotePeerId(PartnerName) : 0UL;
+                            if (peer != 0 && NetSync.SendEffect(peer, treq, null, summary))
+                            {
+                                FeedResult($"{PartnerName} PC 로 보내서 {PartnerName} 캐릭터에 실행");
+                                SendNotice($"{rule.Label} ({PartnerName}에게)", d.Nickname);
+                                return;
+                            }
+                            FeedResult($"{PartnerName} 캐릭터 효과 (테스트라 {PartnerName} PC 는 모름 — {PartnerName} PC 모드와 연결 안 됨)");
+                            SendNotice($"{rule.Label} ({PartnerName}에게)", d.Nickname);
+                        });
+                        return;
+                    }
+                    FeedResult($"{PartnerName} PC 에서 {PartnerName} 캐릭터에 실행");
                     SendNotice($"{rule.Label} ({PartnerName}에게)", d.Nickname);
                     return;
 
@@ -563,15 +588,27 @@ namespace ChaosDonation
                         return;
                     }
                     if (!isWorld) { FeedResult("이 PC 에서 내 캐릭터에 실행"); Send(rule, d.Nickname, d.Message); return; }
-                    Plugin.Log.LogInfo("[ChaosDonation]    ↪ 매장 효과 — 방장 PC 에서 실행됨");
-                    FeedResult(d.IsTest ? "매장 효과 — 테스트라 방장 PC 는 모름" : "방장 PC 에서 매장 효과 실행");
-                    if (d.IsTest)
+                    // 매장 효과: 방장 PC 모드와 연결돼 있으면 방장 PC 로 보내서 실행 (테스트 포함)
+                    var wreq = MakeRequest(rule, d.Nickname, d.Message);
+                    _plugin.MainThread.Enqueue(() =>
                     {
-                        // 테스트 후원은 이 PC 안에서만 일어나서 방장 PC 는 모름 → 매장 효과 테스트 방법 안내
-                        _plugin.Notice($"{rule.Label}: 테스트 버튼은 이 PC 안에서만 동작해요. 매장 효과는 방장 PC 조작판에서 내 이름 버튼으로 테스트하세요 (실제 후원은 정상 동작)");
-                        return;
-                    }
-                    SendNotice(rule.Label, d.Nickname);
+                        if (NetSync.HostLinked && NetSync.SendEffect(GameApi.HostSteamId, wreq, dkey, summary))
+                        {
+                            Plugin.Log.LogInfo("[ChaosDonation]    ↪ 매장 효과 — 방장 PC 로 보냄");
+                            FeedResult("방장 PC 로 보내서 매장 효과 실행");
+                            SendNotice(rule.Label, d.Nickname);
+                            return;
+                        }
+                        Plugin.Log.LogInfo("[ChaosDonation]    ↪ 매장 효과 — 방장 PC 모드와 연결 안 됨 (방장 PC 가 이 채널을 직접 듣고 있어야 실행)");
+                        if (d.IsTest)
+                        {
+                            FeedResult("매장 효과 — 방장 PC 모드와 연결 안 돼서 테스트 전달 못 함");
+                            _plugin.Notice($"{rule.Label}: 방장 PC 모드와 연결이 안 돼서 전달 못 했어요. 방장도 v{Plugin.PluginVersion} 이상인지 확인하세요 (조작판 '모드 통신' 표시)");
+                            return;
+                        }
+                        FeedResult("방장 PC 에서 매장 효과 실행 (방장 PC 가 내 채널을 듣고 있어야 함)");
+                        SendNotice(rule.Label, d.Nickname);
+                    });
                     return;
 
                 default:
@@ -590,7 +627,12 @@ namespace ChaosDonation
 
         private void Send(Rule rule, string user, string message, string target = null)
         {
-            _plugin.Pending.Enqueue(new EffectRequest
+            _plugin.Pending.Enqueue(MakeRequest(rule, user, message, target));
+        }
+
+        private static EffectRequest MakeRequest(Rule rule, string user, string message, string target = null)
+        {
+            return new EffectRequest
             {
                 id = rule.Effect,
                 duration = rule.DurationMax > rule.Duration && rule.Duration > 0
@@ -600,7 +642,54 @@ namespace ChaosDonation
                 user = user,
                 message = message ?? "",
                 target = target,
-            });
+            };
+        }
+
+        // ---------- 방장 PC: 같은 후원 두 번 실행 방지 (내가 들은 것 + 참가자 PC 가 보낸 것) ----------
+        readonly Dictionary<string, DateTime> handled = new Dictionary<string, DateTime>();
+
+        /// <summary>처음 보는 후원이면 true (테스트는 항상 true)</summary>
+        bool MarkHandled(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return true;
+            lock (handled)
+            {
+                var now = DateTime.UtcNow;
+                if (handled.Count > 200)
+                    foreach (var k in handled.Where(kv => (now - kv.Value).TotalMinutes > 30).Select(kv => kv.Key).ToList()) handled.Remove(k);
+                if (handled.ContainsKey(key)) return false;
+                handled[key] = now;
+                return true;
+            }
+        }
+
+        /// <summary>다른 PC 모드가 보낸 효과 실행 요청 (메인 스레드)</summary>
+        public void OnRemoteEffect(ulong from, bool iAmHost, EffectRequest req, string key, string summary)
+        {
+            req.id = (req.id ?? "").Trim().ToLowerInvariant();
+            if (req.id == "notice" || !EffectManager.Labels.ContainsKey(req.id)) return;
+            req.duration = float.IsNaN(req.duration) ? 0f : Math.Max(0f, Math.Min(req.duration, 600f));
+            req.count = Math.Max(0, Math.Min(req.count, 100));
+            string who = GameApi.RemotePlayerName(from);
+            bool world = WorldEffects.Contains(req.id);
+            if (iAmHost)
+            {
+                if (string.IsNullOrEmpty(who)) who = "참가자";
+                if (!world) return; // 방장은 참가자의 매장 효과만 대신 실행 (개인 효과는 그 PC 가 실행)
+                if (!MarkHandled(key)) { Plugin.Log.LogInfo($"[ChaosDonation] {who} PC 가 보낸 후원은 이미 실행함 (이 PC 도 그 채널을 들음) → 건너뜀"); return; }
+                Plugin.Log.LogInfo($"[ChaosDonation] {who} PC 가 보낸 매장 효과 실행: {summary}");
+                _plugin.Feed($"{summary} · {who} PC 가 보내서 이 PC(방장)에서 매장 효과 실행");
+                req.user = string.IsNullOrEmpty(req.user) ? who : $"{req.user}@{who}";
+                req.target = "#" + from; // 청소 요정 등은 그 사람 근처에서
+                _plugin.Pending.Enqueue(req);
+            }
+            else
+            {
+                if (world) return; // 참가자 PC 는 매장 효과를 실행하지 않음
+                Plugin.Log.LogInfo($"[ChaosDonation] 방장 PC 가 보낸 효과 실행: {summary}");
+                _plugin.Feed($"{summary} · 방장 PC 조작판에서 보내서 이 PC 에서 내 캐릭터에 실행");
+                _plugin.Pending.Enqueue(req);
+            }
         }
 
         private void SendNotice(string text, string user)

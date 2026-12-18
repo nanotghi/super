@@ -287,6 +287,7 @@ namespace ChaosDonation
         {
             float now = Time.time;
             try { PumpQueue(now); } catch (Exception ex) { Plugin.Log.LogError("[ChaosDonation] 대기열 오류: " + ex); }
+            try { TickMirrors(); } catch (Exception ex) { Plugin.Log.LogWarning("[ChaosDonation] 다른 PC 진상 표시 오류: " + ex.Message); }
             try { CheckStrays(now); } catch (Exception ex) { Plugin.Log.LogWarning("[ChaosDonation] 매장 밖 물건 처리 오류: " + ex.Message); }
             for (int i = active.Count - 1; i >= 0; i--)
             {
@@ -779,6 +780,7 @@ namespace ChaosDonation
             public float NextPick;
             public float NextFloorCheck;
             public int Placed, Gathered;
+            public ushort NetId; // 다른 PC 에 보낼 때 쓰는 번호
         }
 
         void StartRobots(string id, string label, string user, float duration, int count)
@@ -813,6 +815,14 @@ namespace ChaosDonation
 
         Bot SpawnBot(Vector3 pos)
         {
+            var go = BuildBotVisual();
+            go.transform.position = pos;
+            return new Bot { Go = go, Dir = FlatRandom(), TurnAt = Time.time + UnityEngine.Random.Range(1.5f, 3.5f), NetId = NewNetId() };
+        }
+
+        /// <summary>로봇청소기 모양 (이 PC 로봇, 다른 PC 로봇 표시 공용)</summary>
+        static GameObject BuildBotVisual()
+        {
             var go = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             go.name = "ChaosDonation_RobotVacuum";
             go.transform.localScale = new Vector3(0.6f, 0.06f, 0.6f);
@@ -827,9 +837,7 @@ namespace ChaosDonation
 
             Paint(go.GetComponent<Renderer>(), new Color(0.92f, 0.92f, 0.95f));
             Paint(top.GetComponent<Renderer>(), new Color(0.2f, 0.9f, 0.4f));
-
-            go.transform.position = pos;
-            return new Bot { Go = go, Dir = FlatRandom(), TurnAt = Time.time + UnityEngine.Random.Range(1.5f, 3.5f) };
+            return go;
         }
 
         static void Paint(Renderer r, Color c)
@@ -960,7 +968,13 @@ namespace ChaosDonation
             public bool Thief;
             public Vector3 Wander;
             public int Thrown;
+            public string Name;
+            public Color Shirt;
+            public ushort NetId;
         }
+
+        static ushort lastNetId;
+        static ushort NewNetId() { lastNetId++; if (lastNetId == 0) lastNetId = 1; return lastNetId; }
 
         static Font npcFont;
 
@@ -974,6 +988,25 @@ namespace ChaosDonation
                 SetStoreArea(shelved);
                 storeAreaAt = Time.time;
             }
+            var root = BuildNpcVisual(name, shirt, thief, out var label);
+
+            // 플레이어에게서 조금 떨어진 매장 바닥에서 등장
+            Vector3 at = RandomPointInStore();
+            for (int i = 0; i < 8 && Refs.Player != null; i++)
+            {
+                var c = RandomPointInStore();
+                var d = c - Refs.Player.position; d.y = 0;
+                if (d.magnitude > 4f && d.magnitude < 14f) { at = c; break; }
+            }
+            at.y = storeFloorY;
+            root.transform.position = at;
+            return new Npc { Go = root, Label = label, Speed = speed, GrabEvery = grabEvery, Force = force, FloorY = storeFloorY, Thief = thief, NextGrab = Time.time + 1f,
+                             Name = name, Shirt = shirt, NetId = NewNetId() };
+        }
+
+        /// <summary>진상 모양 (이 PC 진상, 다른 PC 진상 표시 공용). 충돌 없음.</summary>
+        static GameObject BuildNpcVisual(string name, Color shirt, bool thief, out Transform label)
+        {
             var root = new GameObject("ChaosDonation_Npc_" + name);
             void Part(PrimitiveType t, Vector3 pos, Vector3 scale, Color c)
             {
@@ -1003,7 +1036,7 @@ namespace ChaosDonation
             if (thief) Part(PrimitiveType.Cube, new Vector3(0f, 1.8f, 0.21f), new Vector3(0.44f, 0.1f, 0.02f), Color.black); // 소매치기 복면
 
             // 머리 위 이름표
-            Transform label = null;
+            label = null;
             try
             {
                 if (npcFont == null) npcFont = Font.CreateDynamicFontFromOSFont(new[] { "Malgun Gothic", "맑은 고딕", "Arial" }, 48);
@@ -1019,17 +1052,7 @@ namespace ChaosDonation
             }
             catch (Exception ex) { Plugin.Log.LogWarning("[ChaosDonation] 진상 이름표 실패: " + ex.Message); }
 
-            // 플레이어에게서 조금 떨어진 매장 바닥에서 등장
-            Vector3 at = RandomPointInStore();
-            for (int i = 0; i < 8 && Refs.Player != null; i++)
-            {
-                var c = RandomPointInStore();
-                var d = c - Refs.Player.position; d.y = 0;
-                if (d.magnitude > 4f && d.magnitude < 14f) { at = c; break; }
-            }
-            at.y = storeFloorY;
-            root.transform.position = at;
-            return new Npc { Go = root, Label = label, Speed = speed, GrabEvery = grabEvery, Force = force, FloorY = storeFloorY, Thief = thief, NextGrab = Time.time + 1f };
+            return root;
         }
 
         float storeAreaAt = -999f;
@@ -1052,6 +1075,122 @@ namespace ChaosDonation
                     Plugin.Log.LogInfo($"[ChaosDonation] {label} 끝: 물건 {thrown}개 던짐");
                 });
             e.State = npcs;
+        }
+
+        // ================= 다른 PC 에 진상·로봇 보이기 (NetSync) =================
+
+        /// <summary>이 PC 가 움직이는 진상·로봇 목록 (다른 PC 로 보냄)</summary>
+        public List<ProxyState> LocalProxies(ulong me)
+        {
+            var list = new List<ProxyState>();
+            foreach (var e in active)
+            {
+                if (e.State is List<Npc> npcs)
+                {
+                    foreach (var n in npcs)
+                    {
+                        if (n.Go == null) continue;
+                        var pos = n.Go.transform.position;
+                        list.Add(new ProxyState
+                        {
+                            Owner = me, Id = n.NetId, Kind = 1, Name = n.Name, Shirt = n.Shirt, Thief = n.Thief,
+                            Pos = new Vector3(pos.x, n.FloorY, pos.z), // 통통 튀는 건 받는 쪽에서 흉내
+                            RotY = n.Go.transform.eulerAngles.y,
+                        });
+                    }
+                }
+                else if (e.State is List<Bot> bots)
+                {
+                    foreach (var b in bots)
+                        if (b.Go != null)
+                            list.Add(new ProxyState { Owner = me, Id = b.NetId, Kind = 2, Pos = b.Go.transform.position, RotY = b.Go.transform.eulerAngles.y });
+                }
+            }
+            return list;
+        }
+
+        class Mirror
+        {
+            public GameObject Go;
+            public Transform Label;
+            public ulong Sender;     // 이 정보를 보내 준 PC
+            public ProxyState State;
+            public float LastSeen;
+        }
+
+        readonly Dictionary<string, Mirror> mirrors = new Dictionary<string, Mirror>();
+        public int MirrorCount => mirrors.Count;
+
+        /// <summary>방장 PC: 참가자 PC 의 진상(소매치기 등)을 다른 참가자에게도 전달 (받는 사람 자신의 것은 뺌)</summary>
+        public void AddRelayedProxies(List<ProxyState> list, ulong exceptOwner)
+        {
+            foreach (var m in mirrors.Values)
+                if (m.Go != null && m.State.Owner != exceptOwner) list.Add(m.State);
+        }
+
+        /// <summary>다른 PC 가 보낸 진상·로봇 목록으로 이 PC 화면의 모형을 맞춤</summary>
+        public void ApplyRemoteProxies(ulong sender, List<ProxyState> list, ulong me)
+        {
+            float now = Time.time;
+            var seen = new HashSet<string>();
+            foreach (var st in list)
+            {
+                if (st.Owner == me) continue; // 내 진상이 돌아온 것
+                var key = st.Owner + ":" + st.Id + ":" + st.Kind;
+                seen.Add(key);
+                if (!mirrors.TryGetValue(key, out var m) || m.Go == null)
+                {
+                    Transform label = null;
+                    var go = st.Kind == 2 ? BuildBotVisual() : BuildNpcVisual(string.IsNullOrEmpty(st.Name) ? "진상" : st.Name, st.Shirt, st.Thief, out label);
+                    go.name = "ChaosDonation_Mirror_" + key;
+                    foreach (var c in go.GetComponentsInChildren<Collider>()) UnityEngine.Object.Destroy(c); // 보이기만
+                    go.transform.position = st.Pos;
+                    go.transform.rotation = Quaternion.Euler(0f, st.RotY, 0f);
+                    m = new Mirror { Go = go, Label = label };
+                    mirrors[key] = m;
+                    if (mirrors.Count == 1) Plugin.Log.LogInfo("[ChaosDonation] 다른 PC 의 진상·로봇청소기 표시 시작");
+                }
+                m.Sender = sender; m.State = st; m.LastSeen = now;
+            }
+            List<string> gone = null;
+            foreach (var kv in mirrors)
+                if (kv.Value.Sender == sender && !seen.Contains(kv.Key)) (gone ??= new List<string>()).Add(kv.Key);
+            if (gone != null) foreach (var k in gone) RemoveMirror(k);
+        }
+
+        void RemoveMirror(string key)
+        {
+            if (mirrors.TryGetValue(key, out var m) && m.Go != null) UnityEngine.Object.Destroy(m.Go);
+            mirrors.Remove(key);
+        }
+
+        /// <summary>받은 위치로 부드럽게 따라가기 (초당 8번 받음)</summary>
+        void TickMirrors()
+        {
+            if (mirrors.Count == 0) return;
+            float now = Time.time, dt = Time.deltaTime;
+            float k = 1f - Mathf.Exp(-10f * dt);
+            var cam = Refs.Cam;
+            List<string> dead = null;
+            foreach (var kv in mirrors)
+            {
+                var m = kv.Value;
+                if (m.Go == null || now - m.LastSeen > 2f) { (dead ??= new List<string>()).Add(kv.Key); continue; } // 통신 끊김
+                var t = m.Go.transform;
+                var target = m.State.Pos;
+                var cur = t.position;
+                if (m.State.Kind == 1)
+                {
+                    var flat = new Vector3(cur.x, target.y, cur.z);
+                    var next = Vector3.Lerp(flat, target, k);
+                    if ((target - flat).sqrMagnitude > 0.01f) next.y = target.y + Mathf.Abs(Mathf.Sin(now * 12f)) * 0.06f; // 걷는 느낌
+                    t.position = next;
+                }
+                else t.position = Vector3.Lerp(cur, target, k);
+                t.rotation = Quaternion.Slerp(t.rotation, Quaternion.Euler(0f, m.State.RotY, 0f), k);
+                if (m.Label != null && cam != null) m.Label.rotation = Quaternion.LookRotation(m.Label.position - cam.transform.position);
+            }
+            if (dead != null) foreach (var key in dead) RemoveMirror(key);
         }
 
         Component PickShelfTarget(Vector3 from, float radius)

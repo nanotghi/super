@@ -13,7 +13,7 @@ namespace ChaosDonation
     {
         public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
         public const string PluginName = "ChaosDonation";
-        public const string PluginVersion = "0.9.1";
+        public const string PluginVersion = "0.9.2";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -54,6 +54,7 @@ namespace ChaosDonation
 
         CommandServer server;
         EffectManager effects;
+        internal EffectManager Effects => effects;
         internal DonationService Donations;
         float nextReloadCheck;
         GUIStyle statusStyle;
@@ -153,6 +154,7 @@ namespace ChaosDonation
             Donations.UpdateRole();
             MaybeAutoPopup();
             effects.Tick();
+            try { NetSync.Update(this); } catch (Exception e) { Log.LogWarning("[ChaosDonation] 모드 통신 오류: " + e.Message); }
             GameApi.FlushNotify();
 
             if (Time.unscaledTime >= nextReloadCheck)
@@ -187,6 +189,8 @@ namespace ChaosDonation
                 ? $"치지직({Donations.RoleName}): {Donations.MyStatus}"
                 : $"치지직: 채널 미설정 — {PopupKey.Value} 를 눌러 조작판에서 설정하세요";
             if (!string.IsNullOrEmpty(Donations.PartnerStatus)) line += $"  /  {Donations.PartnerStatus}";
+            var net = NetSync.Status;
+            if (!string.IsNullOrEmpty(net)) line += "  /  " + net;
             float y = Screen.height * Mathf.Clamp01(OverlayY.Value) - 30f;
             var old = statusStyle.normal.textColor;
             statusStyle.normal.textColor = new Color(0f, 0f, 0f, 0.85f);
