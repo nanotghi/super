@@ -13,7 +13,7 @@ namespace ChaosDonation
     {
         public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
         public const string PluginName = "ChaosDonation";
-        public const string PluginVersion = "0.5.2";
+        public const string PluginVersion = "0.6.0";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -184,8 +184,8 @@ namespace ChaosDonation
     {
         static readonly (string label, long amount, string message)[] TestDonations =
         {
-            ("후원 1,000원", 1000, ""), ("후원 3,000원", 3000, ""), ("후원 5,000원 !장난", 5000, "!장난"),
-            ("방해 랜덤박스 3,333원", 3333, ""), ("도움 랜덤박스 2,222원", 2222, ""), ("후원 3,500원 (효과 없음)", 3500, ""),
+            ("2,000원 자석", 2000, ""), ("3,000원 청소 요정", 3000, ""), ("3,500원 로봇청소기", 3500, ""),
+            ("5,500원 로봇청소기+", 5500, ""), ("5,000원 방해 랜덤박스 1", 5000, ""), ("10,000원 방해 랜덤박스 2", 10000, ""),
         };
 
         int menuTab = 1;

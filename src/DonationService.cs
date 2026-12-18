@@ -41,6 +41,7 @@ namespace ChaosDonation
             public string Effect;
             public string Label;
             public float Duration;
+            public float DurationMax; // 0 이 아니면 Duration~DurationMax 초 사이 랜덤
             public int Count;
             public double Weight = 1;
             public List<Rule> Box;
@@ -171,6 +172,7 @@ namespace ChaosDonation
                 Effect = MiniJson.GetString(o, "effect"),
                 Label = MiniJson.GetString(o, "label"),
                 Duration = (float)MiniJson.GetLong(o, "duration"),
+                DurationMax = (float)MiniJson.GetLong(o, "durationMax"),
                 Count = (int)MiniJson.GetLong(o, "count"),
             };
             if (MiniJson.Get(o, "weight") is double w) r.Weight = w;
@@ -257,6 +259,31 @@ namespace ChaosDonation
             Load();
             Reconnect();
             Plugin.Log.LogInfo($"[ChaosDonation] 설정 저장: 역할={role}, 내 채널={myId}, 같이 하는 사람 {Partners.Count}명");
+        }
+
+        /// <summary>금액표(rules)만 모드 기본값으로 바꿈. 채널·역할 설정은 그대로</summary>
+        public bool ResetRulesToDefault(out string error)
+        {
+            error = null;
+            try
+            {
+                var path = ConfigFilePath;
+                var text = File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : DefaultConfig;
+                int a = text.IndexOf("\"rules\"", StringComparison.Ordinal);
+                int z = text.LastIndexOf('}');
+                int da = DefaultConfig.IndexOf("\"rules\"", StringComparison.Ordinal);
+                int dz = DefaultConfig.LastIndexOf('}');
+                if (a < 0 || z < a) { error = "설정 파일에서 rules 를 찾지 못했어요"; return false; }
+                var next = text.Substring(0, a) + DefaultConfig.Substring(da, dz - da) + "}\n";
+                MiniJson.Parse(next); // 깨진 JSON 이면 여기서 예외 → 저장 안 함
+                var backup = path + ".bak";
+                File.WriteAllText(backup, text, new UTF8Encoding(false));
+                File.WriteAllText(path, next, new UTF8Encoding(false));
+                Load();
+                Plugin.Log.LogInfo($"[ChaosDonation] 금액표를 기본값으로 바꿈 (이전 파일: {backup})\n{Describe()}");
+                return true;
+            }
+            catch (Exception e) { error = e.Message; return false; }
         }
 
         static string SetJsonString(string json, string key, string value)
@@ -473,7 +500,9 @@ namespace ChaosDonation
             _plugin.Pending.Enqueue(new EffectRequest
             {
                 id = rule.Effect,
-                duration = rule.Duration,
+                duration = rule.DurationMax > rule.Duration && rule.Duration > 0
+                    ? (float)Math.Round(rule.Duration + new Random().NextDouble() * (rule.DurationMax - rule.Duration))
+                    : rule.Duration,
                 count = rule.Count,
                 user = user,
                 message = message ?? "",
@@ -493,7 +522,8 @@ namespace ChaosDonation
             foreach (var r in Rules.OrderBy(r => r.Amount))
             {
                 var where = r.Effect == null ? "" : WorldEffects.Contains(r.Effect) ? "매장" : "개인";
-                sb.AppendLine($"  {r.Amount,6}원  {r.Keyword,-8}  {r.Label} ({r.Effect ?? "랜덤박스"}) {where}");
+                var dur = r.DurationMax > r.Duration && r.Duration > 0 ? $" {r.Duration}~{r.DurationMax}초" : "";
+                sb.AppendLine($"  {r.Amount,6}원  {r.Keyword,-8}  {r.Label} ({r.Effect ?? "랜덤박스"}){dur} {where}");
                 if (r.Box == null) continue;
                 double total = r.Box.Sum(b => b.Weight);
                 foreach (var b in r.Box)
@@ -509,31 +539,23 @@ namespace ChaosDonation
   ""chzzkChannelId"": ""여기에_내_치지직_채널ID"",
   ""partners"": [],
   ""rules"": [
-    { ""amount"": 1000,  ""keyword"": ""!속도"",     ""effect"": ""slow"",              ""label"": ""이동속도 감소"", ""duration"": 30 },
-    { ""amount"": 1500,  ""keyword"": ""!자석"",     ""effect"": ""magnet"",            ""label"": ""자석"",         ""count"": 10 },
-    { ""amount"": 2000,  ""keyword"": ""!기름손"",   ""effect"": ""oil_hands"",         ""label"": ""기름손"",       ""duration"": 30 },
-    { ""amount"": 2500,  ""keyword"": ""!가방"",     ""effect"": ""leaky_bag"",         ""label"": ""구멍난 가방"",  ""duration"": 30 },
-    { ""amount"": 3000,  ""keyword"": ""!장난"",     ""effect"": ""prank"",             ""label"": ""나쁜 장난"",    ""count"": 20 },
-    { ""amount"": 4000,  ""keyword"": ""!로봇"",     ""effect"": ""robot_vacuum"",      ""label"": ""로봇청소기"",   ""duration"": 45 },
-    { ""amount"": 5000,  ""keyword"": ""!소매치기"", ""effect"": ""pickpocket"",        ""label"": ""소매치기"",     ""duration"": 45 },
-    { ""amount"": 7000,  ""keyword"": ""!진상"",     ""effect"": ""villain_pro"",       ""label"": ""숙련된 진상"",  ""duration"": 30 },
-    { ""amount"": 8000,  ""keyword"": ""!빌런"",     ""effect"": ""villain"",           ""label"": ""빌런"",         ""duration"": 45 },
-    { ""amount"": 10000, ""keyword"": ""!로봇+"",    ""effect"": ""robot_vacuum_plus"", ""label"": ""로봇청소기+"",  ""duration"": 90 },
-    { ""amount"": 15000, ""keyword"": ""!난장판"",   ""effect"": ""chaos"",             ""label"": ""진상 무리"",    ""duration"": 30 },
-    { ""amount"": 30000, ""keyword"": ""!난장판+"",  ""effect"": ""chaos_plus"",        ""label"": ""진상 무리+"",   ""duration"": 45 },
-    { ""amount"": 50000, ""keyword"": ""!초기화"",   ""effect"": ""store_reset"",       ""label"": ""매장 초기화"",  ""duration"": 15 },
+    { ""amount"": 2000,   ""keyword"": ""!자석"",       ""effect"": ""magnet"",            ""label"": ""자석"",        ""count"": 10 },
+    { ""amount"": 3000,   ""keyword"": ""!요정"",       ""effect"": ""clean_fairy"",       ""label"": ""청소 요정"",   ""count"": 20 },
+    { ""amount"": 3500,   ""keyword"": ""!로봇"",       ""effect"": ""robot_vacuum"",      ""label"": ""로봇청소기"",  ""duration"": 10, ""durationMax"": 25 },
+    { ""amount"": 5500,   ""keyword"": ""!로봇+"",      ""effect"": ""robot_vacuum_plus"", ""label"": ""로봇청소기+"", ""duration"": 20, ""durationMax"": 50 },
+    { ""amount"": 200000, ""keyword"": ""!초기화"",     ""effect"": ""store_reset"",       ""label"": ""매장 초기화"", ""duration"": 15 },
 
-    { ""amount"": 3333, ""keyword"": ""!방해박스"", ""label"": ""방해 랜덤박스"", ""box"": [
-      { ""effect"": ""oil_hands"",   ""label"": ""기름손"",        ""weight"": 30, ""duration"": 30 },
-      { ""effect"": ""slow"",        ""label"": ""이동속도 감소"", ""weight"": 30, ""duration"": 30 },
-      { ""effect"": ""prank"",       ""label"": ""나쁜 장난"",     ""weight"": 25, ""count"": 20 },
-      { ""effect"": ""villain"",     ""label"": ""빌런"",          ""weight"": 14, ""duration"": 45 },
-      { ""effect"": ""store_reset"", ""label"": ""매장 초기화"",   ""weight"": 1,  ""duration"": 15 }
+    { ""amount"": 5000, ""keyword"": ""!방해박스"", ""label"": ""방해 랜덤박스 1"", ""box"": [
+      { ""effect"": ""slow"",      ""label"": ""이동속도 감소"", ""weight"": 25, ""duration"": 30 },
+      { ""effect"": ""oil_hands"", ""label"": ""기름손"",        ""weight"": 25, ""duration"": 30 },
+      { ""effect"": ""leaky_bag"", ""label"": ""구멍난 가방"",   ""weight"": 25, ""duration"": 30 },
+      { ""effect"": ""prank"",     ""label"": ""나쁜 장난"",     ""weight"": 25, ""count"": 20 }
     ]},
-    { ""amount"": 2222, ""keyword"": ""!도움박스"", ""label"": ""도움 랜덤박스"", ""box"": [
-      { ""effect"": ""magnet"",            ""label"": ""자석"",        ""weight"": 50, ""count"": 10 },
-      { ""effect"": ""robot_vacuum"",      ""label"": ""로봇청소기"",  ""weight"": 40, ""duration"": 45 },
-      { ""effect"": ""robot_vacuum_plus"", ""label"": ""로봇청소기+"", ""weight"": 10, ""duration"": 90 }
+    { ""amount"": 10000, ""keyword"": ""!방해박스2"", ""label"": ""방해 랜덤박스 2"", ""box"": [
+      { ""effect"": ""pickpocket"",  ""label"": ""소매치기"",    ""weight"": 25, ""duration"": 45 },
+      { ""effect"": ""villain_pro"", ""label"": ""숙련된 진상"", ""weight"": 25, ""duration"": 30 },
+      { ""effect"": ""chaos"",       ""label"": ""진상 무리"",   ""weight"": 25, ""duration"": 30 },
+      { ""effect"": ""chaos_plus"",  ""label"": ""진상 무리+"",  ""weight"": 25, ""duration"": 45 }
     ]}
   ]
 }

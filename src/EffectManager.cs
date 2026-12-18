@@ -356,7 +356,7 @@ namespace ChaosDonation
             fwd.y = 0;
             if (fwd.sqrMagnitude < 0.01f) fwd = Vector3.forward;
             var spot = p.position + fwd.normalized * 1.2f;
-            return Floor(spot) + Vector3.up * 0.4f;
+            return Floor(spot, 1.5f) + Vector3.up * 0.4f;
         }
 
         void BringToPlayer(GameObject go)
@@ -563,6 +563,8 @@ namespace ChaosDonation
             public Vector3 Dir;
             public float TurnAt;
             public float NextPick;
+            public float NextFloorCheck;
+            public int Placed, Gathered;
         }
 
         void StartRobots(string id, string label, string user, float duration, int count)
@@ -573,13 +575,20 @@ namespace ChaosDonation
             else bots = new List<Bot>();
 
             var p = Refs.Player;
-            for (int i = 0; i < count; i++) bots.Add(SpawnBot(p.position + FlatRandom() * 2.5f));
+            for (int i = 0; i < count; i++) bots.Add(SpawnBot(SpawnPointNearPlayer()));
 
             if (existing != null) { existing.EndTime += duration; existing.User = user; return; }
 
             var e = AddTimed(id, label, user, duration, 0.05f,
                 ef => { foreach (var b in bots) MoveBot(b, 0.05f); },
-                ef => { foreach (var b in bots) if (b.Go != null) UnityEngine.Object.Destroy(b.Go); bots.Clear(); });
+                ef =>
+                {
+                    int placed = 0, gathered = 0;
+                    foreach (var b in bots) { placed += b.Placed; gathered += b.Gathered; if (b.Go != null) UnityEngine.Object.Destroy(b.Go); }
+                    bots.Clear();
+                    Plugin.Log.LogInfo($"[ChaosDonation] {label} 끝: 선반에 {placed}개 정리, {gathered}개 모아 둠");
+                    Toast($"{label}: 선반에 {placed}개 정리" + (gathered > 0 ? $", {gathered}개 모아 둠" : ""));
+                });
             e.State = bots;
         }
 
@@ -606,7 +615,7 @@ namespace ChaosDonation
             Paint(go.GetComponent<Renderer>(), new Color(0.92f, 0.92f, 0.95f));
             Paint(top.GetComponent<Renderer>(), new Color(0.2f, 0.9f, 0.4f));
 
-            go.transform.position = Floor(pos);
+            go.transform.position = pos;
             return new Bot { Go = go, Dir = FlatRandom(), TurnAt = Time.time + UnityEngine.Random.Range(1.5f, 3.5f) };
         }
 
@@ -619,9 +628,29 @@ namespace ChaosDonation
             if (r.material.HasProperty("_BaseColor")) r.material.SetColor("_BaseColor", c);
         }
 
-        Vector3 Floor(Vector3 pos)
+        /// <summary>플레이어 발밑 바닥 높이 (플레이어 몸 위치에서 아래로)</summary>
+        Vector3 PlayerFloor()
         {
-            var hits = Physics.RaycastAll(pos + Vector3.up * 1.5f, Vector3.down, 6f, ~0, QueryTriggerInteraction.Ignore);
+            var p = Refs.Player;
+            return p == null ? Vector3.zero : Floor(p.position + Vector3.up * 0.3f, 0f);
+        }
+
+        /// <summary>플레이어 근처 바닥 (선반 위가 아니라 플레이어와 같은 높이의 바닥)</summary>
+        Vector3 SpawnPointNearPlayer()
+        {
+            var f = PlayerFloor();
+            for (int i = 0; i < 8; i++)
+            {
+                var c = Floor(f + FlatRandom() * UnityEngine.Random.Range(1.2f, 2.5f), 0.35f);
+                if (Mathf.Abs(c.y - f.y) < 0.3f) return c;
+            }
+            return f;
+        }
+
+        /// <summary>바닥 찾기: pos 에서 stepUp 만큼만 위로 올라간 곳에서 아래로 쏨 → 선반·물건 위로 기어오르지 않음</summary>
+        Vector3 Floor(Vector3 pos, float stepUp = 0.35f)
+        {
+            var hits = Physics.RaycastAll(pos + Vector3.up * stepUp, Vector3.down, stepUp + 6f, ~0, QueryTriggerInteraction.Ignore);
             float best = float.MaxValue;
             Vector3 result = pos;
             foreach (var h in hits)
@@ -652,6 +681,19 @@ namespace ChaosDonation
             }
 
             var next = Floor(pos + b.Dir * 2.5f * dt);
+            // 턱(선반·물건 위)으로 올라가거나 낭떠러지로 떨어지려 하면 방향만 바꾸고 제자리
+            if (Mathf.Abs(next.y - pos.y) > 0.25f)
+            {
+                b.Dir = FlatRandom();
+                b.TurnAt = Time.time + UnityEngine.Random.Range(1.5f, 3.5f);
+                next = pos;
+            }
+            // 어떤 이유로든 플레이어 바닥 높이와 크게 달라졌으면(공중·선반 위) 플레이어 옆으로 다시 내려놓음
+            if (p != null && Time.time >= b.NextFloorCheck)
+            {
+                b.NextFloorCheck = Time.time + 1f;
+                if (Mathf.Abs(next.y - PlayerFloor().y) > 0.6f) next = SpawnPointNearPlayer();
+            }
             b.Go.transform.position = next;
             b.Go.transform.rotation = Quaternion.LookRotation(b.Dir, Vector3.up);
 
@@ -663,8 +705,15 @@ namespace ChaosDonation
                 foreach (var go in Refs.ProductsNear(next, 1.0f))
                 {
                     if (!IsLoose(go)) continue;
-                    if (p != null && (go.transform.position - p.position).sqrMagnitude < 2.5f * 2.5f) continue; // 이미 모아 둔 것
-                    BringToPlayer(go);
+                    // 맞는 선반에 진열 (게임 함수) → 안 되면 플레이어 앞으로 모아 줌
+                    var prop = GameApi.Available ? GameApi.PropOf(go) : null;
+                    if (prop != null && GameApi.PlaceOnCorrectShelf(prop)) b.Placed++;
+                    else
+                    {
+                        if (p != null && (go.transform.position - p.position).sqrMagnitude < 2.5f * 2.5f) continue; // 이미 모아 둔 것
+                        BringToPlayer(go);
+                        b.Gathered++;
+                    }
                     b.NextPick = Time.time + 0.4f;
                     break;
                 }

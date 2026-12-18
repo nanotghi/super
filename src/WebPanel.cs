@@ -115,6 +115,7 @@ button.sm{padding:6px 9px;font-size:13px}
 <div class=""don"" id=""freebtn""></div>
 <div id=""presets"" style=""margin-top:10px""></div>
 <div class=""hint"" id=""donhint""></div>
+<div class=""row"" style=""margin-top:10px""><button class=sm onclick=""resetRules()"">금액표를 모드 기본값으로 바꾸기</button><span class=hint>채널·역할 설정은 그대로, 이전 파일은 ChaosDonation.json.bak 으로 보관</span></div>
 </section>
 <section class=""wide"">
 <h2>효과 바로 실행</h2>
@@ -147,7 +148,7 @@ async function refresh(){
  if(!inited){inited=true;$('my').value=st.myChannelId;chk('my');selRole=st.role;drawRoles();
   for(let i=1;i<=NP;i++){const p=st.partners[i-1];$('p'+i).value=p?p.id:'';$('n'+i).value=p?p.name:'';chk('p'+i)}
   $('effects').innerHTML=st.effects.map(e=>`<button class=""eff ${e.world?'world':'personal'}"" onclick=""effect('${e.id}')"">${esc(e.label)}<small>${e.id}</small></button>`).join('');}
- const t=targets(),key=JSON.stringify(t)+st.rules.length;
+ const t=targets(),key=JSON.stringify(t)+st.rules.map(r=>r.amount+r.label).join();
  if(key!=lastBtnKey){lastBtnKey=key;
   $('freebtn').innerHTML=t.map(x=>`<button style=""flex:1"" onclick=""donate(+amt.value,msg.value,${x[0]})"">${x[0]=='0'?'내 채널로 후원':esc(x[1])+' 채널로'}</button>`).join('');
   $('presets').innerHTML=st.rules.map(r=>`<div class=don><span>${r.amount.toLocaleString()}원 · ${esc(r.label)}${r.keyword?' <small style=color:var(--dim)>'+esc(r.keyword)+'</small>':''}</span>${t.map(x=>`<button class=sm onclick=""donate(${r.amount},'',${x[0]})"">${x[0]=='0'?'내 채널':esc(x[1])}</button>`).join('')}</div>`).join('');
@@ -165,6 +166,7 @@ async function save(){const my=cid($('my').value);if(!my){toast('내 채널 주�
  const body=new URLSearchParams({role:selRole,my});
  for(let i=1;i<=NP;i++){const v=$('p'+i).value.trim();if(!v)continue;const id=cid(v);if(!id){toast(i+'번 같이 하는 사람 채널을 확인해 주세요');return}body.append('p'+i,id);body.append('n'+i,$('n'+i).value)}
  const r=await (await fetch('/api/settings',{method:'POST',body})).json();toast(r.ok?'저장했어요. 연결 중...':'저장 실패: '+(r.error||''));inited=false;lastBtnKey='';setTimeout(refresh,800)}
+async function resetRules(){if(!confirm('금액표(후원 금액별 효과)를 모드 기본값으로 바꿀까요?'))return;const r=await (await fetch('/api/reset-rules',{method:'POST'})).json();toast(r.ok?'금액표를 기본값으로 바꿨어요':'실패: '+(r.error||''));lastBtnKey='';setTimeout(refresh,800)}
 drawPartnerRows();drawRoles();refresh();setInterval(refresh,1000);
 </script></body></html>";
     }

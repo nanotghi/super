@@ -180,6 +180,15 @@ namespace ChaosDonation
                 });
                 Respond(ctx, 200, "{\"ok\":true}");
             }
+            else if (path == "/api/reset-rules" && req.HttpMethod == "POST")
+            {
+                plugin.MainThread.Enqueue(() =>
+                {
+                    if (plugin.Donations.ResetRulesToDefault(out var err)) plugin.Notice("금액표를 모드 기본값으로 바꿨어요");
+                    else plugin.Notice("금액표 바꾸기 실패: " + err);
+                });
+                Respond(ctx, 200, "{\"ok\":true}");
+            }
             else if (path == "/status")
             {
                 Respond(ctx, 200, plugin.StatusJson);
