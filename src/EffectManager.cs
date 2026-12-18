@@ -158,7 +158,7 @@ namespace ChaosDonation
                     if (!(GameApi.Available && GameApi.RequestSameProductsSkill())) Magnet(Cnt(10));
                     break;
                 // 바닥 물건 최대 20개를 맞는 선반에 자동 진열 (게임의 자동 진열 함수)
-                case "clean_fairy": CleanFairy(Cnt(20)); break;
+                case "clean_fairy": CleanFairy(Cnt(20), r.target); break;
                 // 90초: 맞는 선반/같은 상품 하이라이트 + 바라보면 자동 진열 + 근처 같은 상품 자동 줍기 + 가방 정렬
                 case "tidy_helper":
                 {
@@ -395,15 +395,22 @@ namespace ChaosDonation
             }
         }
 
-        void CleanFairy(int count)
+        void CleanFairy(int count, string target = null)
         {
             if (!GameApi.Available) return;
-            var p = Refs.Player;
+            Vector3 center = Refs.Player.position;
+            // 같이 하는 사람 채널 후원이면 그 사람 캐릭터 근처를 정리
+            if (!string.IsNullOrEmpty(target))
+            {
+                var rp = GameApi.FindRemotePlayer(target);
+                if (rp != null) center = rp.position;
+                else Plugin.Log.LogInfo($"[ChaosDonation] 청소 요정: '{target}' 캐릭터를 못 찾아 방장 근처를 정리 (멀티 3명 이상이면 조작판 이름을 스팀 닉네임과 같게)");
+            }
             var loose = new List<Component>();
             foreach (var prop in GameApi.AllProps())
                 if (GameApi.IsLoose(prop)) loose.Add(prop);
-            // 플레이어와 가까운 것부터
-            loose.Sort((a, b) => (a.transform.position - p.position).sqrMagnitude.CompareTo((b.transform.position - p.position).sqrMagnitude));
+            // 기준 캐릭터와 가까운 것부터
+            loose.Sort((a, b) => (a.transform.position - center).sqrMagnitude.CompareTo((b.transform.position - center).sqrMagnitude));
             int placed = 0, tries = 0;
             foreach (var prop in loose)
             {

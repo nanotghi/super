@@ -287,6 +287,28 @@ namespace ChaosDonation
             return true;
         }
 
+        /// <summary>멀티의 다른 사람 캐릭터 위치. name 과 스팀 닉네임이 맞으면 그 사람, 다른 사람이 한 명뿐이면 그 사람</summary>
+        public static Transform FindRemotePlayer(string name)
+        {
+            var t = AccessTools.TypeByName("RemotePlayerView");
+            if (t == null) return null;
+            var views = UnityEngine.Object.FindObjectsOfType(t);
+            if (views == null || views.Length == 0) return null;
+            var pName = AccessTools.Property(t, "DisplayName");
+            string Norm(string x) => (x ?? "").Replace(" ", "").ToLowerInvariant();
+            var want = Norm(name);
+            Component only = null; int count = 0;
+            foreach (var o in views)
+            {
+                var c = o as Component;
+                if (c == null || !c.gameObject.activeInHierarchy) continue;
+                count++; only = c;
+                var dn = Norm(pName?.GetValue(c) as string);
+                if (want.Length > 0 && dn.Length > 0 && (dn.Contains(want) || want.Contains(dn))) return c.transform;
+            }
+            return count == 1 ? only.transform : null;
+        }
+
         public static bool IsHost => Multi is object m && pIsHost != null && (bool)pIsHost.GetValue(m);
         public static bool IsClient => Multi is object m && pIsClient != null && (bool)pIsClient.GetValue(m);
 

@@ -13,7 +13,7 @@ namespace ChaosDonation
     {
         public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
         public const string PluginName = "ChaosDonation";
-        public const string PluginVersion = "0.7.1";
+        public const string PluginVersion = "0.7.2";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -489,5 +489,6 @@ namespace ChaosDonation
         public int count;
         public string user;
         public string message;
+        public string target; // 같이 하는 사람 채널 후원이면 그 사람 이름 (그 사람 캐릭터 근처에 적용)
     }
 }

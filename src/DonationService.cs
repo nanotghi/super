@@ -486,7 +486,7 @@ namespace ChaosDonation
                 case "host":
                     if (!partner) { Send(rule, d.Nickname, d.Message); return; }
                     // 상대 채널 후원: 매장 효과만 여기서 실행 (개인 효과는 상대 PC 가 실행)
-                    if (isWorld) { Send(rule, $"{d.Nickname}@{PartnerName}", d.Message); return; }
+                    if (isWorld) { Send(rule, $"{d.Nickname}@{PartnerName}", d.Message, PartnerName); return; }
                     Plugin.Log.LogInfo("[ChaosDonation]    ↪ 상대 캐릭터 효과 — 상대 PC 에서 실행됨");
                     SendNotice($"{rule.Label} ({PartnerName}에게)", d.Nickname);
                     return;
@@ -515,7 +515,7 @@ namespace ChaosDonation
             }
         }
 
-        private void Send(Rule rule, string user, string message)
+        private void Send(Rule rule, string user, string message, string target = null)
         {
             _plugin.Pending.Enqueue(new EffectRequest
             {
@@ -526,6 +526,7 @@ namespace ChaosDonation
                 count = rule.Count,
                 user = user,
                 message = message ?? "",
+                target = target,
             });
         }
 
