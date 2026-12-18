@@ -155,7 +155,7 @@ async function refresh(){
   $('presets').innerHTML=st.rules.map(r=>`<div class=don><span>${r.amount.toLocaleString()}원 · ${esc(r.label)}${r.keyword?' <small style=color:var(--dim)>'+esc(r.keyword)+'</small>':''}</span>${t.map(x=>`<button class=sm onclick=""donate(${r.amount},'',${x[0]})"">${x[0]=='0'?'내 채널':esc(x[1])}</button>`).join('')}</div>`).join('');
   $('donhint').textContent=st.currentRole=='host'?'방장 PC: 같이 하는 사람 채널로 들어온 후원도 흉내 낼 수 있어요.':'다른 사람 채널 후원 흉내는 방장 PC에서만 보여요.';}
  const a=(st.game&&st.game.active)||[];const lab=Object.fromEntries(st.effects.map(e=>[e.id,e.label]));
- $('active').innerHTML=a.length?a.map(x=>`<div>▶ <b>${esc(lab[x.id]||x.id)}</b> ${x.remaining}초 <span style=color:var(--dim)>(${esc(x.user)})</span></div>`).join(''):'<span style=color:var(--dim)>없음</span>';
+ const wq=(st.game&&st.game.waiting)||[];$('active').innerHTML=(a.length?a.map(x=>`<div>▶ <b>${esc(lab[x.id]||x.id)}</b> ${x.remaining}초 <span style=color:var(--dim)>(${esc(x.user)})</span></div>`).join(''):'<span style=color:var(--dim)>없음</span>')+wq.map((x,i)=>`<div style=color:var(--dim)>⏳ ${i+1}. ${esc(lab[x.id]||x.id)} (${esc(x.user)})</div>`).join('');
 }
 async function effect(id){const d=$('dur').value;await get('/effect?id='+id+(d?'&duration='+d:'')+'&user='+encodeURIComponent('테스트'));toast('실행: '+id)}
 async function donate(a,m,p){if(!a){toast('금액을 넣어 주세요');return}await get('/donate?amount='+a+'&message='+encodeURIComponent(m||'')+(p?'&partner='+p:''));toast((p?(st.partners[p-1]||{name:'상대'}).name+' 채널 ':'')+a.toLocaleString()+'원 후원 흉내')}

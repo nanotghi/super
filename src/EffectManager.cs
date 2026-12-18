@@ -68,6 +68,38 @@ namespace ChaosDonation
 
         // ================= 시작 =================
 
+        // ---------- 효과 대기열: 한 번에 하나씩 (한꺼번에 터지면 렉 + 멀티 끊김) ----------
+        readonly Queue<EffectRequest> waiting = new Queue<EffectRequest>();
+        float nextStartAt;
+        public static float GapSeconds = 2f; // 효과 하나 끝나고 다음 효과까지 쉬는 시간
+        public int WaitingCount => waiting.Count;
+
+        /// <summary>알림·참가자 PC 의 매장 효과(알림만)는 바로, 나머지는 대기열로</summary>
+        public void Enqueue(EffectRequest r)
+        {
+            string id = (r.id ?? "").Trim().ToLowerInvariant();
+            bool instant = id == "notice" || (GameApi.Available && GameApi.IsClient && DonationService.WorldEffects.Contains(id));
+            if (instant || !QueueEffects) { Start(r); return; }
+            waiting.Enqueue(r);
+            string label = Labels.TryGetValue(id, out var l) ? l : id;
+            if (active.Count > 0 || waiting.Count > 1 || Time.time < nextStartAt)
+            {
+                Toast($"{(string.IsNullOrEmpty(r.user) ? "익명" : r.user)}님 → {label} (대기 {waiting.Count}번째)");
+                Plugin.Log.LogInfo($"[ChaosDonation] 대기열에 추가: {label} (대기 {waiting.Count}개)");
+            }
+        }
+
+        public static bool QueueEffects = true;
+
+        void PumpQueue(float now)
+        {
+            if (active.Count > 0) { nextStartAt = Mathf.Max(nextStartAt, now + GapSeconds); return; }
+            if (waiting.Count == 0 || now < nextStartAt) return;
+            var r = waiting.Dequeue();
+            nextStartAt = now + GapSeconds; // 순간 효과(청소 요정 등)도 다음 효과까지 잠깐 쉼
+            Start(r);
+        }
+
         public void Start(EffectRequest r)
         {
             string id = r.id.Trim().ToLowerInvariant();
@@ -233,6 +265,7 @@ namespace ChaosDonation
         public void Tick()
         {
             float now = Time.time;
+            try { PumpQueue(now); } catch (Exception ex) { Plugin.Log.LogError("[ChaosDonation] 대기열 오류: " + ex); }
             try { CheckStrays(now); } catch (Exception ex) { Plugin.Log.LogWarning("[ChaosDonation] 매장 밖 물건 처리 오류: " + ex.Message); }
             for (int i = active.Count - 1; i >= 0; i--)
             {
@@ -1102,6 +1135,11 @@ namespace ChaosDonation
                 Shadow(new Rect(20, y, 900, 32), $"▶ {e.Label}  {left}초  ({e.User})", Color.white);
                 y += 30;
             }
+            if (waiting.Count > 0)
+            {
+                Shadow(new Rect(20, y, 900, 32), $"⏳ 대기 중인 효과 {waiting.Count}개", new Color(0.7f, 0.85f, 1f));
+                y += 30;
+            }
         }
 
         void Shadow(Rect r, string text, Color c)
@@ -1125,6 +1163,13 @@ namespace ChaosDonation
                 if (i > 0) sb.Append(',');
                 sb.Append("{\"id\":\"").Append(Esc(e.Id)).Append("\",\"user\":\"").Append(Esc(e.User))
                   .Append("\",\"remaining\":").Append(Mathf.Max(0, Mathf.CeilToInt(e.EndTime - Time.time))).Append('}');
+            }
+            sb.Append("],\"waiting\":[");
+            int k = 0;
+            foreach (var w in waiting)
+            {
+                if (k++ > 0) sb.Append(',');
+                sb.Append("{\"id\":\"").Append(Esc(w.id)).Append("\",\"user\":\"").Append(Esc(w.user)).Append("\"}");
             }
             sb.Append("]}");
             return sb.ToString();

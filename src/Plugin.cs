@@ -13,7 +13,7 @@ namespace ChaosDonation
     {
         public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
         public const string PluginName = "ChaosDonation";
-        public const string PluginVersion = "0.7.2";
+        public const string PluginVersion = "0.8.0";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -30,7 +30,8 @@ namespace ChaosDonation
         Vector2 testMenuScroll;
         internal ConfigEntry<bool> ShowOverlay;
         internal ConfigEntry<int> MaxPlayers;
-        internal ConfigEntry<float> WorldOpsPerSecond;
+        internal ConfigEntry<float> WorldOpsPerSecond, EffectGap;
+        internal ConfigEntry<bool> QueueEffects;
         internal ConfigEntry<float> OverlayY;
 
         // 백그라운드(HTTP) 스레드 → 메인 스레드로 넘기는 대기열
@@ -60,6 +61,12 @@ namespace ChaosDonation
             WorldOpsPerSecond = Config.Bind("Multiplayer", "WorldOpsPerSecond", 20f,
                 "멀티 중 후원 효과가 매장 물건을 옮기는 최대 개수(초당). 너무 크면 Steam P2P 가 끊김(TransportUnavailable). 끊기면 낮추기");
             GameApi.WorldOpsPerSecond = Mathf.Clamp(WorldOpsPerSecond.Value, 2f, 200f);
+            QueueEffects = Config.Bind("Effects", "QueueEffects", true,
+                "후원 효과를 한 번에 하나씩 차례대로 실행 (끄면 들어오는 즉시 겹쳐서 실행)");
+            EffectGap = Config.Bind("Effects", "EffectGapSeconds", 2f,
+                "효과 하나가 끝나고 다음 효과가 시작될 때까지 쉬는 시간(초)");
+            EffectManager.QueueEffects = QueueEffects.Value;
+            EffectManager.GapSeconds = Mathf.Clamp(EffectGap.Value, 0f, 60f);
             SlowFactor = Config.Bind("Effects", "SlowFactor", 0.5f,
                 "이동속도 감소 배율 (0.5 = 절반 속도)");
             PopupKey = Config.Bind("UI", "PopupKey", KeyCode.F9,
@@ -122,7 +129,7 @@ namespace ChaosDonation
                 try
                 {
                     if (req.id == "__dump") Dumper.Dump(effects.Refs);
-                    else effects.Start(req);
+                    else effects.Enqueue(req);
                 }
                 catch (Exception e)
                 {

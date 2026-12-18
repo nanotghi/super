@@ -500,6 +500,12 @@ namespace ChaosDonation
                     }
                     if (!isWorld) { Send(rule, d.Nickname, d.Message); return; }
                     Plugin.Log.LogInfo("[ChaosDonation]    ↪ 매장 효과 — 방장 PC 에서 실행됨");
+                    if (d.IsTest)
+                    {
+                        // 테스트 후원은 이 PC 안에서만 일어나서 방장 PC 는 모름 → 매장 효과 테스트 방법 안내
+                        _plugin.Notice($"{rule.Label}: 테스트 버튼은 이 PC 안에서만 동작해요. 매장 효과는 방장 PC 조작판에서 내 이름 버튼으로 테스트하세요 (실제 후원은 정상 동작)");
+                        return;
+                    }
                     SendNotice(rule.Label, d.Nickname);
                     return;
 
