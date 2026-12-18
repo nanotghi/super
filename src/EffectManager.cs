@@ -230,6 +230,7 @@ namespace ChaosDonation
         public void Tick()
         {
             float now = Time.time;
+            try { CheckStrays(now); } catch (Exception ex) { Plugin.Log.LogWarning("[ChaosDonation] 매장 밖 물건 처리 오류: " + ex.Message); }
             for (int i = active.Count - 1; i >= 0; i--)
             {
                 var e = active[i];
@@ -452,7 +453,8 @@ namespace ChaosDonation
                 nextScan = Time.time + 1f;
             }
             Rescan();
-            Plugin.Log.LogInfo($"[ChaosDonation] 매장 초기화 시작: 선반 물건 {all.Count}개");
+            SetStoreArea(all);
+            Plugin.Log.LogInfo($"[ChaosDonation] 매장 초기화 시작: 선반 물건 {all.Count}개, 매장 범위 {storeArea.size.x:0}x{storeArea.size.z:0}m");
             const float interval = 0.2f;
             AddTimed(id, label, user, duration, interval, e =>
             {
@@ -465,19 +467,104 @@ namespace ChaosDonation
                     var go = all[all.Count - 1];
                     all.RemoveAt(all.Count - 1);
                     if (go == null || !go.activeInHierarchy) continue;
-                    var vel = Vector3.up * UnityEngine.Random.Range(3f, 6f) + FlatRandom() * UnityEngine.Random.Range(3f, 7f);
+                    // 하늘로 높이 날림 (옆으로도 조금)
+                    var vel = Vector3.up * UnityEngine.Random.Range(10f, 16f) + FlatRandom() * UnityEngine.Random.Range(2f, 6f);
                     if (GameApi.Available)
                     {
-                        // 선반에서 빼서 사방으로 날림 (동기화 포함)
-                        if (GameApi.ScatterFromShelf(GameApi.PropOf(go), vel)) flung++;
+                        // 선반에서 빼서 날림 (동기화 포함) → 매장 밖으로 나가면 CheckStrays 가 안으로 다시 떨굼
+                        if (GameApi.ScatterFromShelf(GameApi.PropOf(go), vel)) { flung++; TrackStray(go); }
                         continue;
                     }
+                    TrackStray(go);
                     var rb = GameRefs.EnsurePhysics(go);
                     rb.AddForce(vel, ForceMode.VelocityChange);
                     rb.AddTorque(UnityEngine.Random.insideUnitSphere * 3f, ForceMode.VelocityChange);
                     flung++;
                 }
             }, e => Plugin.Log.LogInfo($"[ChaosDonation] 매장 초기화 끝: 물건 {flung}개 날림"));
+        }
+
+        // ---------- 매장 밖으로 날아간 물건 → 매장 안 무작위 위치에 다시 떨굼 ----------
+        Bounds storeArea;
+        bool hasStoreArea;
+        float storeFloorY;
+        readonly List<KeyValuePair<GameObject, float>> strays = new List<KeyValuePair<GameObject, float>>();
+        float nextStrayCheck;
+
+        void SetStoreArea(List<GameObject> shelved)
+        {
+            var p = Refs.Player;
+            storeFloorY = PlayerFloor().y;
+            if (shelved.Count == 0 && p == null) { hasStoreArea = false; return; }
+            var b = new Bounds(p != null ? p.position : shelved[0].transform.position, Vector3.zero);
+            foreach (var g in shelved) if (g != null) b.Encapsulate(g.transform.position);
+            b.Expand(new Vector3(2f, 0f, 2f)); // 선반 바깥 통로까지
+            storeArea = b;
+            hasStoreArea = true;
+        }
+
+        void TrackStray(GameObject go)
+        {
+            if (go != null) strays.Add(new KeyValuePair<GameObject, float>(go, Time.time + 15f)); // 15초 동안 지켜봄
+        }
+
+        bool OutsideStore(GameObject go)
+        {
+            var pos = go.transform.position;
+            if (pos.y < storeFloorY - 3f) return true; // 바닥 밑으로 빠짐
+            if (pos.y > storeFloorY + 2.5f)
+            {
+                // 높은 곳에 멈춰 있음 = 지붕 위 등 못 닿는 곳 → 다시 떨굼. 아직 날아가는 중이면 기다림
+                var rb = go.GetComponent<Rigidbody>();
+                return rb != null && rb.velocity.sqrMagnitude < 0.3f * 0.3f;
+            }
+            return pos.x < storeArea.min.x - 1f || pos.x > storeArea.max.x + 1f
+                || pos.z < storeArea.min.z - 1f || pos.z > storeArea.max.z + 1f;
+        }
+
+        Vector3 RandomPointInStore()
+        {
+            for (int i = 0; i < 15; i++)
+            {
+                var c = new Vector3(
+                    UnityEngine.Random.Range(storeArea.min.x + 1f, storeArea.max.x - 1f),
+                    storeFloorY + 2.2f,
+                    UnityEngine.Random.Range(storeArea.min.z + 1f, storeArea.max.z - 1f));
+                // 벽·선반 속이 아니고, 아래에 매장 바닥이 있는 곳
+                if (Physics.CheckSphere(c, 0.35f, ~0, QueryTriggerInteraction.Ignore)) continue;
+                if (!Physics.Raycast(c, Vector3.down, out var hit, 4f, ~0, QueryTriggerInteraction.Ignore)) continue;
+                if (Mathf.Abs(hit.point.y - storeFloorY) > 0.5f) continue;
+                return c;
+            }
+            var p = Refs.Player;
+            return (p != null ? PlayerFloor() : storeArea.center) + Vector3.up * 2.2f + FlatRandom() * 1.5f;
+        }
+
+        void CheckStrays(float now)
+        {
+            if (strays.Count == 0 || now < nextStrayCheck || !hasStoreArea) return;
+            nextStrayCheck = now + 0.25f;
+            int moved = 0;
+            for (int i = strays.Count - 1; i >= 0; i--)
+            {
+                var go = strays[i].Key;
+                if (go == null || !go.activeInHierarchy || now > strays[i].Value) { strays.RemoveAt(i); continue; }
+                if (!OutsideStore(go)) continue;
+                if (GameApi.Available)
+                {
+                    var prop = GameApi.PropOf(go);
+                    if (prop == null || GameApi.IsOnShelf(prop) || GameApi.InInventory(prop)) { strays.RemoveAt(i); continue; }
+                }
+                var to = RandomPointInStore();
+                var rb = go.GetComponent<Rigidbody>();
+                if (rb != null) { rb.position = to; rb.velocity = Vector3.zero; rb.angularVelocity = Vector3.zero; }
+                var v = Vector3.down * 1f;
+                if (GameApi.Available) GameApi.MoveLoose(GameApi.PropOf(go), to, v);
+                else { go.transform.position = to; if (rb != null) rb.velocity = v; }
+                moved++;
+                // 다시 떨군 물건도 계속 지켜봄 (같은 기한)
+            }
+            if (moved > 0) Plugin.Log.LogInfo($"[ChaosDonation] 매장 밖으로 나간 물건 {moved}개 → 매장 안에 다시 떨굼");
         }
 
         // ---------- 이동속도 감소 ----------
