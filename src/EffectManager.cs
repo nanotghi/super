@@ -437,39 +437,47 @@ namespace ChaosDonation
         {
             if (active.Exists(a => a.Id == id)) return; // 이미 진행 중이면 무시
             var all = new List<GameObject>();
-            foreach (var g in Refs.Products())
-                if (!GameApi.Available || GameApi.IsOnShelf(GameApi.PropOf(g))) all.Add(g);
-            // 섞기
-            for (int i = all.Count - 1; i > 0; i--)
+            float nextScan = 0f;
+            int flung = 0;
+            void Rescan()
             {
-                int j = UnityEngine.Random.Range(0, i + 1);
-                var t = all[i]; all[i] = all[j]; all[j] = t;
+                all.Clear();
+                foreach (var g in Refs.Products())
+                    if (!GameApi.Available || GameApi.IsOnShelf(GameApi.PropOf(g))) all.Add(g);
+                for (int i = all.Count - 1; i > 0; i--) // 섞기
+                {
+                    int j = UnityEngine.Random.Range(0, i + 1);
+                    var t = all[i]; all[i] = all[j]; all[j] = t;
+                }
+                nextScan = Time.time + 1f;
             }
-            float interval = 0.2f;
-            int perTick = Mathf.Max(1, Mathf.CeilToInt(all.Count / (duration / interval)));
+            Rescan();
+            Plugin.Log.LogInfo($"[ChaosDonation] 매장 초기화 시작: 선반 물건 {all.Count}개");
+            const float interval = 0.2f;
             AddTimed(id, label, user, duration, interval, e =>
             {
+                // 다 날렸으면 1초마다 다시 훑어서, 그 사이 다시 진열된 물건도 날림
+                if (all.Count == 0 && Time.time >= nextScan) Rescan();
+                float left = Mathf.Max(interval, e.EndTime - Time.time);
+                int perTick = Mathf.Max(1, Mathf.CeilToInt(all.Count / (left / interval)));
                 for (int n = 0; n < perTick && all.Count > 0; n++)
                 {
                     var go = all[all.Count - 1];
                     all.RemoveAt(all.Count - 1);
                     if (go == null || !go.activeInHierarchy) continue;
+                    var vel = Vector3.up * UnityEngine.Random.Range(3f, 6f) + FlatRandom() * UnityEngine.Random.Range(3f, 7f);
                     if (GameApi.Available)
                     {
-                        // 물건의 비: 선반에서 빼서 위로 튀어 올랐다가 떨어짐
-                        GameApi.ScatterFromShelf(GameApi.PropOf(go),
-                            Vector3.up * UnityEngine.Random.Range(4f, 7f) + FlatRandom() * UnityEngine.Random.Range(0.5f, 2f));
+                        // 선반에서 빼서 사방으로 날림 (동기화 포함)
+                        if (GameApi.ScatterFromShelf(GameApi.PropOf(go), vel)) flung++;
                         continue;
                     }
-                    // 물건의 비: 위로 띄웠다가 떨어뜨림
                     var rb = GameRefs.EnsurePhysics(go);
-                    var up = go.transform.position + Vector3.up * UnityEngine.Random.Range(2f, 4f);
-                    rb.position = up;
-                    go.transform.position = up;
-                    rb.AddForce(FlatRandom() * UnityEngine.Random.Range(0.5f, 2f), ForceMode.VelocityChange);
+                    rb.AddForce(vel, ForceMode.VelocityChange);
                     rb.AddTorque(UnityEngine.Random.insideUnitSphere * 3f, ForceMode.VelocityChange);
+                    flung++;
                 }
-            });
+            }, e => Plugin.Log.LogInfo($"[ChaosDonation] 매장 초기화 끝: 물건 {flung}개 날림"));
         }
 
         // ---------- 이동속도 감소 ----------
