@@ -512,26 +512,25 @@ namespace ChaosDonation
 
         void TrackStray(GameObject go)
         {
-            if (go != null) strays.Add(new KeyValuePair<GameObject, float>(go, Time.time + 15f)); // 15초 동안 지켜봄
+            if (go != null) strays.Add(new KeyValuePair<GameObject, float>(go, Time.time + 25f)); // 25초 동안 지켜봄
         }
 
         bool OutsideStore(GameObject go)
         {
             var pos = go.transform.position;
             if (pos.y < storeFloorY - 3f) return true; // 바닥 밑으로 빠짐
-            if (pos.y > storeFloorY + 2.5f)
-            {
-                // 높은 곳에 멈춰 있음 = 지붕 위 등 못 닿는 곳 → 다시 떨굼. 아직 날아가는 중이면 기다림
-                var rb = go.GetComponent<Rigidbody>();
-                return rb != null && rb.velocity.sqrMagnitude < 0.3f * 0.3f;
-            }
+            var rb = go.GetComponent<Rigidbody>();
+            bool resting = rb == null || rb.isKinematic || rb.velocity.sqrMagnitude < 0.3f * 0.3f;
+            // 멈췄는데 바닥보다 높음 = 선반 위·선반 꼭대기·지붕 위 → 바닥으로
+            if (pos.y > storeFloorY + 0.25f) return resting;
+            // 바닥 높이인데 매장 범위 밖
             return pos.x < storeArea.min.x - 1f || pos.x > storeArea.max.x + 1f
                 || pos.z < storeArea.min.z - 1f || pos.z > storeArea.max.z + 1f;
         }
 
         Vector3 RandomPointInStore()
         {
-            for (int i = 0; i < 15; i++)
+            for (int i = 0; i < 30; i++)
             {
                 var c = new Vector3(
                     UnityEngine.Random.Range(storeArea.min.x + 1f, storeArea.max.x - 1f),
@@ -540,11 +539,11 @@ namespace ChaosDonation
                 // 벽·선반 속이 아니고, 아래에 매장 바닥이 있는 곳
                 if (Physics.CheckSphere(c, 0.35f, ~0, QueryTriggerInteraction.Ignore)) continue;
                 if (!Physics.Raycast(c, Vector3.down, out var hit, 4f, ~0, QueryTriggerInteraction.Ignore)) continue;
-                if (Mathf.Abs(hit.point.y - storeFloorY) > 0.5f) continue;
-                return c;
+                if (Mathf.Abs(hit.point.y - storeFloorY) > 0.15f) continue; // 선반 위가 아니라 바닥
+                return hit.point + Vector3.up * 0.3f; // 바닥 바로 위에 내려놓음 (높이서 떨구면 선반으로 튈 수 있음)
             }
             var p = Refs.Player;
-            return (p != null ? PlayerFloor() : storeArea.center) + Vector3.up * 2.2f + FlatRandom() * 1.5f;
+            return (p != null ? PlayerFloor() : storeArea.center) + Vector3.up * 0.3f + FlatRandom() * 1.5f;
         }
 
         void CheckStrays(float now)
@@ -571,7 +570,7 @@ namespace ChaosDonation
                 moved++;
                 // 다시 떨군 물건도 계속 지켜봄 (같은 기한)
             }
-            if (moved > 0) Plugin.Log.LogInfo($"[ChaosDonation] 매장 밖으로 나간 물건 {moved}개 → 매장 안에 다시 떨굼");
+            if (moved > 0) Plugin.Log.LogInfo($"[ChaosDonation] 선반 위·매장 밖에 멈춘 물건 {moved}개 → 매장 바닥 무작위 위치로");
         }
 
         // ---------- 이동속도 감소 ----------
