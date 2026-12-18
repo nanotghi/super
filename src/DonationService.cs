@@ -122,6 +122,18 @@ namespace ChaosDonation
                 Rules = rules;
                 _loadedWrite = File.GetLastWriteTimeUtc(path);
 
+                // 예전(v0.5 이하) 기본 금액표를 손대지 않고 쓰고 있으면 새 기본 금액표로 자동 교체 (채널·역할 유지, .bak 보관)
+                if (IsOldDefaultRules(rules) && !_migrating)
+                {
+                    _migrating = true;
+                    try
+                    {
+                        if (ResetRulesToDefault(out var merr)) { Plugin.Log.LogInfo("[ChaosDonation] 예전 기본 금액표 → 새 기본 금액표로 자동 교체"); return true; }
+                        Plugin.Log.LogWarning("[ChaosDonation] 금액표 자동 교체 실패: " + merr);
+                    }
+                    finally { _migrating = false; }
+                }
+
                 if (Role != "auto" && Role != "solo" && Role != "host" && Role != "client")
                 {
                     Plugin.Log.LogError($"[ChaosDonation] role 은 \"auto\", \"solo\", \"host\", \"client\" 중 하나여야 합니다 (현재 \"{Role}\") → auto 로 동작");
@@ -284,6 +296,14 @@ namespace ChaosDonation
                 return true;
             }
             catch (Exception e) { error = e.Message; return false; }
+        }
+
+        bool _migrating;
+        static readonly long[] OldDefaultAmounts = { 1000, 1500, 2000, 2222, 2500, 3000, 3333, 4000, 5000, 7000, 8000, 10000, 15000, 30000, 50000 };
+        static bool IsOldDefaultRules(List<Rule> rules)
+        {
+            var amounts = rules.Select(r => r.Amount).OrderBy(x => x).ToArray();
+            return amounts.SequenceEqual(OldDefaultAmounts);
         }
 
         static string SetJsonString(string json, string key, string value)
