@@ -348,7 +348,10 @@ namespace ChaosDonation
         }
 
         /// <summary>선반에 진열된 상품을 빼서 던짐 → 진행도 감소 + 멀티 동기화</summary>
-        public static bool ScatterFromShelf(Component prop, Vector3 velocity)
+        public static bool ScatterFromShelf(Component prop, Vector3 velocity) => ScatterFromShelf(prop, velocity, null);
+
+        /// <summary>launchAt 이 있으면 그 위치(선반 위 빈 공중)에서 출발 → 윗칸 선반 판에 막히지 않음</summary>
+        public static bool ScatterFromShelf(Component prop, Vector3 velocity, Vector3? launchAt)
         {
             if (prop == null || !IsOnShelf(prop)) return false;
             var slot = pCurrentSlot.GetValue(prop) as Component;
@@ -360,6 +363,12 @@ namespace ChaosDonation
             var m = Multi;
             if (m != null) Call(mPrepareThrow, m, prop, 0UL);
             Call(mThrow, prop, velocity);
+            if (launchAt.HasValue)
+            {
+                prop.transform.position = launchAt.Value;
+                var rb = prop.GetComponent<Rigidbody>();
+                if (rb != null) { rb.position = launchAt.Value; rb.velocity = velocity; }
+            }
             var ev = Events;
             if (ev != null) Call(mTriggerGameInfo, ev, slot);
             NotifyWorld(prop);

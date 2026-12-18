@@ -454,7 +454,7 @@ namespace ChaosDonation
             }
             Rescan();
             SetStoreArea(all);
-            Plugin.Log.LogInfo($"[ChaosDonation] 매장 초기화 시작: 선반 물건 {all.Count}개, 매장 범위 {storeArea.size.x:0}x{storeArea.size.z:0}m");
+            Plugin.Log.LogInfo($"[ChaosDonation] 매장 초기화 시작: 선반 물건 {all.Count}개, 매장 범위 {storeArea.size.x:0}x{storeArea.size.z:0}m, 바닥 {storeFloorY:0.0} 출발 높이 {storeTopY:0.0}");
             const float interval = 0.2f;
             AddTimed(id, label, user, duration, interval, e =>
             {
@@ -468,15 +468,20 @@ namespace ChaosDonation
                     all.RemoveAt(all.Count - 1);
                     if (go == null || !go.activeInHierarchy) continue;
                     // 하늘로 높이 날림 (옆으로도 조금)
-                    var vel = Vector3.up * UnityEngine.Random.Range(10f, 16f) + FlatRandom() * UnityEngine.Random.Range(2f, 6f);
+                    var vel = Vector3.up * UnityEngine.Random.Range(9f, 14f) + FlatRandom() * UnityEngine.Random.Range(2f, 5f);
                     if (GameApi.Available)
                     {
                         // 선반에서 빼서 날림 (동기화 포함) → 매장 밖으로 나가면 CheckStrays 가 안으로 다시 떨굼
-                        if (GameApi.ScatterFromShelf(GameApi.PropOf(go), vel)) { flung++; TrackStray(go); }
+                        // 선반 꼭대기보다 위에서 출발 (제자리에서 위로 날리면 윗칸 선반 판에 막힘)
+                        var gp = go.transform.position;
+                        var launch = new Vector3(gp.x, Mathf.Max(gp.y, storeTopY) + UnityEngine.Random.Range(0.3f, 1.0f), gp.z);
+                        if (GameApi.ScatterFromShelf(GameApi.PropOf(go), vel, launch)) { flung++; TrackStray(go); }
                         continue;
                     }
                     TrackStray(go);
                     var rb = GameRefs.EnsurePhysics(go);
+                    var up0 = go.transform.position; up0.y = Mathf.Max(up0.y, storeTopY + 0.5f);
+                    rb.position = up0; go.transform.position = up0;
                     rb.AddForce(vel, ForceMode.VelocityChange);
                     rb.AddTorque(UnityEngine.Random.insideUnitSphere * 3f, ForceMode.VelocityChange);
                     flung++;
@@ -487,7 +492,7 @@ namespace ChaosDonation
         // ---------- 매장 밖으로 날아간 물건 → 매장 안 무작위 위치에 다시 떨굼 ----------
         Bounds storeArea;
         bool hasStoreArea;
-        float storeFloorY;
+        float storeFloorY, storeTopY;
         readonly List<KeyValuePair<GameObject, float>> strays = new List<KeyValuePair<GameObject, float>>();
         float nextStrayCheck;
 
@@ -498,6 +503,7 @@ namespace ChaosDonation
             if (shelved.Count == 0 && p == null) { hasStoreArea = false; return; }
             var b = new Bounds(p != null ? p.position : shelved[0].transform.position, Vector3.zero);
             foreach (var g in shelved) if (g != null) b.Encapsulate(g.transform.position);
+            storeTopY = b.max.y + 0.4f; // 가장 높이 진열된 물건 위 = 선반 꼭대기 근처
             b.Expand(new Vector3(2f, 0f, 2f)); // 선반 바깥 통로까지
             storeArea = b;
             hasStoreArea = true;
