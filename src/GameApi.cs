@@ -261,6 +261,32 @@ namespace ChaosDonation
             catch (Exception e) { error = e.InnerException?.Message ?? e.Message; return false; }
         }
 
+        // ---------- 멀티 통신 보호: 매장 물건 조작을 초당 N 개로 제한 ----------
+        // 물건 하나 옮길 때마다 게임도 자체 통신을 보냄 → 한꺼번에 수백 개면 Steam P2P 가 끊김(TransportUnavailable)
+        public static float WorldOpsPerSecond = 15f;
+        const float WorldOpsBurst = 25f;
+        static float worldTokens = WorldOpsBurst, worldTokensAt;
+        public static bool InMultiplayer => IsHost || IsClient;
+
+        static void RefillWorld()
+        {
+            float now = Time.unscaledTime;
+            worldTokens = Mathf.Min(WorldOpsBurst, worldTokens + (now - worldTokensAt) * WorldOpsPerSecond);
+            worldTokensAt = now;
+        }
+
+        /// <summary>지금 물건 조작을 해도 되는지 (혼자 플레이면 항상 true)</summary>
+        public static bool HasWorldBudget { get { if (!InMultiplayer) return true; RefillWorld(); return worldTokens >= 1f; } }
+
+        static bool TakeWorldBudget()
+        {
+            if (!InMultiplayer) return true;
+            RefillWorld();
+            if (worldTokens < 1f) return false;
+            worldTokens -= 1f;
+            return true;
+        }
+
         public static bool IsHost => Multi is object m && pIsHost != null && (bool)pIsHost.GetValue(m);
         public static bool IsClient => Multi is object m && pIsClient != null && (bool)pIsClient.GetValue(m);
 
@@ -379,6 +405,7 @@ namespace ChaosDonation
             if (prop == null || !IsOnShelf(prop)) return false;
             var slot = pCurrentSlot.GetValue(prop) as Component;
             if (slot == null) return false;
+            if (!TakeWorldBudget()) return false;
 
             var args = new object[] { prop, null };
             if (!(Call(mTakePlaced, slot, args) is bool ok) || !ok) return false;
@@ -402,6 +429,7 @@ namespace ChaosDonation
         public static bool KickLoose(Component prop, Vector3 velocity)
         {
             if (prop == null || IsOnShelf(prop) || InInventory(prop)) return false;
+            if (!TakeWorldBudget()) return false;
             var m = Multi;
             if (m != null) Call(mPrepareThrow, m, prop, 0UL);
             Call(mThrow, prop, velocity);
@@ -410,12 +438,13 @@ namespace ChaosDonation
         }
 
         /// <summary>바닥 상품을 다른 위치로 옮김 (동기화 포함)</summary>
-        public static void MoveLoose(Component prop, Vector3 position, Vector3 velocity)
+        public static bool MoveLoose(Component prop, Vector3 position, Vector3 velocity)
         {
-            if (prop == null) return;
+            if (prop == null || !TakeWorldBudget()) return false;
             prop.transform.position = position;
             Call(mThrow, prop, velocity);
             NotifyWorld(prop);
+            return true;
         }
 
         /// <summary>바닥 상품을 맞는 선반에 진열 (게임의 자동 진열 함수 사용)</summary>
@@ -423,6 +452,7 @@ namespace ChaosDonation
         {
             var player = Player;
             if (player == null || prop == null || mCollectShelves == null || mAutoPlaceOnShelf == null) return false;
+            if (!TakeWorldBudget()) return false;
             Call(mRebuildShelfCands, player, prop);
             var shelves = NewShelfList();
             Call(mCollectShelves, player, prop, shelves);

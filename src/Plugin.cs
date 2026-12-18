@@ -13,7 +13,7 @@ namespace ChaosDonation
     {
         public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
         public const string PluginName = "ChaosDonation";
-        public const string PluginVersion = "0.7.0";
+        public const string PluginVersion = "0.7.1";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -30,6 +30,7 @@ namespace ChaosDonation
         Vector2 testMenuScroll;
         internal ConfigEntry<bool> ShowOverlay;
         internal ConfigEntry<int> MaxPlayers;
+        internal ConfigEntry<float> WorldOpsPerSecond;
         internal ConfigEntry<float> OverlayY;
 
         // 백그라운드(HTTP) 스레드 → 메인 스레드로 넘기는 대기열
@@ -56,6 +57,9 @@ namespace ChaosDonation
                 "플레이어 스크립트에서 이동속도로 볼 float 변수 이름에 들어가는 단어");
             MaxPlayers = Config.Bind("Multiplayer", "MaxPlayers", 4,
                 "멀티 최대 인원. 4 = 게임 기본. 5 로 바꾸면 5인 멀티 (모든 참가자가 같은 값이어야 입장 가능, 게임 재시작 필요)");
+            WorldOpsPerSecond = Config.Bind("Multiplayer", "WorldOpsPerSecond", 20f,
+                "멀티 중 후원 효과가 매장 물건을 옮기는 최대 개수(초당). 너무 크면 Steam P2P 가 끊김(TransportUnavailable). 끊기면 낮추기");
+            GameApi.WorldOpsPerSecond = Mathf.Clamp(WorldOpsPerSecond.Value, 2f, 200f);
             SlowFactor = Config.Bind("Effects", "SlowFactor", 0.5f,
                 "이동속도 감소 배율 (0.5 = 절반 속도)");
             PopupKey = Config.Bind("UI", "PopupKey", KeyCode.F9,

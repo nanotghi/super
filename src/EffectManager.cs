@@ -459,6 +459,9 @@ namespace ChaosDonation
             }
             Rescan();
             SetStoreArea(all);
+            // 멀티 중에는 초당 조작 수 제한 때문에 다 날리려면 더 걸림 → 효과 시간을 그만큼 늘림
+            if (GameApi.Available && GameApi.InMultiplayer)
+                duration = Mathf.Max(duration, all.Count / Mathf.Max(1f, GameApi.WorldOpsPerSecond) + 5f);
             Plugin.Log.LogInfo($"[ChaosDonation] 매장 초기화 시작: 선반 물건 {all.Count}개, 매장 범위 {storeArea.size.x:0}x{storeArea.size.z:0}m, 바닥 {storeFloorY:0.0} 출발 높이 {storeTopY:0.0}");
             const float interval = 0.1f;
             AddTimed(id, label, user, duration, interval, e =>
@@ -468,6 +471,7 @@ namespace ChaosDonation
                 int perTick = burstPerTick;
                 for (int n = 0; n < perTick && all.Count > 0; n++)
                 {
+                    if (GameApi.Available && !GameApi.HasWorldBudget) break; // 멀티: 이번엔 여기까지
                     var go = all[all.Count - 1];
                     all.RemoveAt(all.Count - 1);
                     if (go == null || !go.activeInHierarchy) continue;
@@ -479,6 +483,7 @@ namespace ChaosDonation
                         // 선반 꼭대기보다 위에서 출발 (제자리에서 위로 날리면 윗칸 선반 판에 막힘)
                         var gp = go.transform.position;
                         var launch = new Vector3(gp.x, Mathf.Max(gp.y, storeTopY) + UnityEngine.Random.Range(0.3f, 1.0f), gp.z);
+                        vel = ArcToRandomFloor(launch, vel.y); // 하늘로 솟았다가 매장 바닥 무작위 위치에 떨어지는 궤도
                         if (GameApi.ScatterFromShelf(GameApi.PropOf(go), vel, launch)) { flung++; TrackStray(go); }
                         continue;
                     }
@@ -515,7 +520,7 @@ namespace ChaosDonation
 
         void TrackStray(GameObject go)
         {
-            if (go != null) strays.Add(new KeyValuePair<GameObject, float>(go, Time.time + 25f)); // 25초 동안 지켜봄
+            if (go != null) strays.Add(new KeyValuePair<GameObject, float>(go, Time.time + (GameApi.InMultiplayer ? 90f : 25f))); // 한동안 지켜봄 (멀티는 처리가 느려서 더 길게)
         }
 
         bool OutsideStore(GameObject go)
@@ -529,6 +534,22 @@ namespace ChaosDonation
             // 바닥 높이인데 매장 범위 밖
             return pos.x < storeArea.min.x - 1f || pos.x > storeArea.max.x + 1f
                 || pos.z < storeArea.min.z - 1f || pos.z > storeArea.max.z + 1f;
+        }
+
+        // 같은 효과가 여러 번 쌓여도 로봇·진상 수는 여기까지 (시간만 늘어남)
+        const int MaxBotsPerEffect = 6, MaxNpcsPerEffect = 10;
+
+        /// <summary>start 에서 위로 vy 속도로 쏘아 올려 매장 바닥 무작위 지점에 떨어지는 속도</summary>
+        Vector3 ArcToRandomFloor(Vector3 start, float vy)
+        {
+            var target = RandomPointInStore();
+            float g = Mathf.Max(1f, -Physics.gravity.y);
+            float drop = Mathf.Max(0f, start.y - storeFloorY);
+            float t = (vy + Mathf.Sqrt(vy * vy + 2f * g * drop)) / g; // 착지까지 걸리는 시간
+            var flat = target - start; flat.y = 0;
+            var v = flat / Mathf.Max(0.1f, t);
+            v.y = vy;
+            return v;
         }
 
         Vector3 RandomPointInStore()
@@ -564,12 +585,13 @@ namespace ChaosDonation
                     var prop = GameApi.PropOf(go);
                     if (prop == null || GameApi.IsOnShelf(prop) || GameApi.InInventory(prop)) { strays.RemoveAt(i); continue; }
                 }
+                if (GameApi.Available && !GameApi.HasWorldBudget) break; // 멀티: 다음 차례에
                 var to = RandomPointInStore();
                 var rb = go.GetComponent<Rigidbody>();
-                if (rb != null) { rb.position = to; rb.velocity = Vector3.zero; rb.angularVelocity = Vector3.zero; }
                 var v = Vector3.down * 1f;
-                if (GameApi.Available) GameApi.MoveLoose(GameApi.PropOf(go), to, v);
-                else { go.transform.position = to; if (rb != null) rb.velocity = v; }
+                if (GameApi.Available) { if (!GameApi.MoveLoose(GameApi.PropOf(go), to, v)) break; }
+                else go.transform.position = to;
+                if (rb != null) { rb.position = to; rb.velocity = v; rb.angularVelocity = Vector3.zero; }
                 moved++;
                 // 다시 떨군 물건도 계속 지켜봄 (같은 기한)
             }
@@ -679,7 +701,7 @@ namespace ChaosDonation
             else bots = new List<Bot>();
 
             var p = Refs.Player;
-            for (int i = 0; i < count; i++) bots.Add(SpawnBot(SpawnPointNearPlayer()));
+            for (int i = 0; i < count && bots.Count < MaxBotsPerEffect; i++) bots.Add(SpawnBot(SpawnPointNearPlayer()));
 
             if (existing != null) { existing.EndTime += duration; existing.User = user; return; }
 
@@ -804,7 +826,7 @@ namespace ChaosDonation
             // 청소 로봇: 바닥에 굴러다니는 물건을 주워 플레이어 앞으로 모아 줌
             // (정리 = 선반에 꽂기는 게임 함수가 필요해서 2단계에서)
             // 로봇 한 대당 0.4초에 1개씩만 (한꺼번에 옮기면 렉 + 멀티 동기화 폭주)
-            if (Time.time >= b.NextPick)
+            if (Time.time >= b.NextPick && GameApi.HasWorldBudget)
             {
                 foreach (var go in Refs.ProductsNear(next, 1.0f))
                 {
@@ -930,7 +952,7 @@ namespace ChaosDonation
         {
             var existing = active.Find(a => a.Id == id);
             List<Npc> npcs = existing != null ? (List<Npc>)existing.State : new List<Npc>();
-            for (int i = 0; i < count; i++) npcs.Add(SpawnNpc(name, shirt, speed, grabEvery, force, thief));
+            for (int i = 0; i < count && npcs.Count < MaxNpcsPerEffect; i++) npcs.Add(SpawnNpc(name, shirt, speed, grabEvery, force, thief));
             if (existing != null) { existing.EndTime += duration; existing.User = user; return; }
             var e = AddTimed(id, label, user, duration, 0.05f,
                 ef => { foreach (var n in npcs) MoveNpc(n, 0.05f, radius); },
@@ -1011,7 +1033,7 @@ namespace ChaosDonation
                 }
 
                 var d = goal - pos; d.y = 0;
-                if (Time.time >= n.NextGrab && d.magnitude < 1.4f)
+                if (Time.time >= n.NextGrab && d.magnitude < 1.4f && GameApi.HasWorldBudget)
                 {
                     var away = pos - goal; away.y = 0; // 선반에서 통로 쪽(진상 쪽)으로 던짐
                     var dir = (away.normalized * 0.8f + FlatRandom() * 0.5f + Vector3.up * 0.7f).normalized;
