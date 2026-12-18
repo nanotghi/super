@@ -439,6 +439,7 @@ namespace ChaosDonation
             if (active.Exists(a => a.Id == id)) return; // 이미 진행 중이면 무시
             var all = new List<GameObject>();
             float nextScan = 0f;
+            int burstPerTick = 1;
             int flung = 0;
             void Rescan()
             {
@@ -451,17 +452,17 @@ namespace ChaosDonation
                     var t = all[i]; all[i] = all[j]; all[j] = t;
                 }
                 nextScan = Time.time + 1f;
+                burstPerTick = Mathf.Max(1, Mathf.CeilToInt(all.Count / 15f)); // 약 1.5초 안에 전부 날림
             }
             Rescan();
             SetStoreArea(all);
             Plugin.Log.LogInfo($"[ChaosDonation] 매장 초기화 시작: 선반 물건 {all.Count}개, 매장 범위 {storeArea.size.x:0}x{storeArea.size.z:0}m, 바닥 {storeFloorY:0.0} 출발 높이 {storeTopY:0.0}");
-            const float interval = 0.2f;
+            const float interval = 0.1f;
             AddTimed(id, label, user, duration, interval, e =>
             {
                 // 다 날렸으면 1초마다 다시 훑어서, 그 사이 다시 진열된 물건도 날림
                 if (all.Count == 0 && Time.time >= nextScan) Rescan();
-                float left = Mathf.Max(interval, e.EndTime - Time.time);
-                int perTick = Mathf.Max(1, Mathf.CeilToInt(all.Count / (left / interval)));
+                int perTick = burstPerTick;
                 for (int n = 0; n < perTick && all.Count > 0; n++)
                 {
                     var go = all[all.Count - 1];
