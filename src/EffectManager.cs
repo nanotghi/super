@@ -186,14 +186,17 @@ namespace ChaosDonation
                 case "robot_vacuum": StartRobots(id, label, user, Dur(45), Cnt(1)); break;
                 case "robot_vacuum_plus": StartRobots(id, label, user, Dur(90), Cnt(2)); break;
                 // 30초 동안 숙련된 진상 듀오
-                case "villain_pro": AddTimed(id, label, user, Dur(30), 1.5f, e => Scatter(8f, 2, 3.5f)); break;
+                case "villain_pro": StartNpcs(id, label, user, Dur(30), 2, "숙련된 진상", new Color(0.8f, 0.15f, 0.15f), 3.2f, 1.2f, 4f, 10f); break;
                 // 45초 동안 따라다니며 물건을 훔쳐 달아나는 소매치기
-                case "pickpocket": AddTimed(id, label, user, Dur(45), 4f, PickpocketTick); break;
+                case "pickpocket":
+                    if (GameApi.Available) StartNpcs(id, label, user, Dur(45), 1, "소매치기", new Color(0.15f, 0.45f, 0.2f), 4.2f, 4f, 9f, 6f, thief: true);
+                    else AddTimed(id, label, user, Dur(45), 4f, PickpocketTick);
+                    break;
                 // 45초 동안 정리한 물건을 바닥에 흩뿌리는 진상
-                case "villain": AddTimed(id, label, user, Dur(45), 1.5f, e => Scatter(12f, 2, 4f)); break;
+                case "villain": StartNpcs(id, label, user, Dur(45), 1, "진상", new Color(0.9f, 0.5f, 0.1f), 2.4f, 1.5f, 4f, 12f); break;
                 // 30초 / 45초 동안 진상 무리가 매장을 헤집음
-                case "chaos": AddTimed(id, label, user, Dur(30), 1f, e => Scatter(25f, 3, 5f)); break;
-                case "chaos_plus": AddTimed(id, label, user, Dur(45), 0.6f, e => Scatter(40f, 4, 6f)); break;
+                case "chaos": StartNpcs(id, label, user, Dur(30), 3, "진상", new Color(0.55f, 0.25f, 0.75f), 2.8f, 1.1f, 5f, 25f); break;
+                case "chaos_plus": StartNpcs(id, label, user, Dur(45), 5, "진상", new Color(0.85f, 0.2f, 0.55f), 3.0f, 0.9f, 6f, 40f); break;
                 // 15초 동안 물건의 비 → 진열된 물건이 모두 바닥으로
                 case "store_reset": StartStoreReset(id, label, user, Dur(15)); break;
                 default:
@@ -836,6 +839,212 @@ namespace ChaosDonation
                     if (dir.sqrMagnitude > 0.01f) b.Dir = dir.normalized;
                 }
             }
+        }
+
+        // ================= 진상 NPC (모드가 만든 사람 모양 오브젝트) =================
+        class Npc
+        {
+            public GameObject Go;
+            public Transform Label;
+            public float Speed, GrabEvery, Force, NextGrab, FloorY, LeaveAt = -1f;
+            public Component Target;
+            public bool Thief;
+            public Vector3 Wander;
+            public int Thrown;
+        }
+
+        static Font npcFont;
+
+        Npc SpawnNpc(string name, Color shirt, float speed, float grabEvery, float force, bool thief = false)
+        {
+            if (!hasStoreArea || Time.time - storeAreaAt > 5f)
+            {
+                var shelved = new List<GameObject>();
+                foreach (var g in Refs.Products())
+                    if (!GameApi.Available || GameApi.IsOnShelf(GameApi.PropOf(g))) shelved.Add(g);
+                SetStoreArea(shelved);
+                storeAreaAt = Time.time;
+            }
+            var root = new GameObject("ChaosDonation_Npc_" + name);
+            void Part(PrimitiveType t, Vector3 pos, Vector3 scale, Color c)
+            {
+                var g = GameObject.CreatePrimitive(t);
+                UnityEngine.Object.Destroy(g.GetComponent<Collider>()); // 플레이어·물건을 막지 않음
+                g.transform.SetParent(root.transform, false);
+                g.transform.localPosition = pos;
+                g.transform.localScale = scale;
+                Paint(g.GetComponent<Renderer>(), c);
+            }
+            var skin = new Color(1f, 0.82f, 0.66f);
+            var pants = new Color(0.18f, 0.2f, 0.28f);
+            Part(PrimitiveType.Capsule, new Vector3(-0.13f, 0.42f, 0f), new Vector3(0.2f, 0.42f, 0.2f), pants);  // 다리
+            Part(PrimitiveType.Capsule, new Vector3(0.13f, 0.42f, 0f), new Vector3(0.2f, 0.42f, 0.2f), pants);
+            Part(PrimitiveType.Capsule, new Vector3(0f, 1.15f, 0f), new Vector3(0.55f, 0.42f, 0.38f), shirt);    // 몸통
+            Part(PrimitiveType.Capsule, new Vector3(-0.36f, 1.2f, 0.12f), new Vector3(0.14f, 0.3f, 0.14f), shirt); // 팔
+            Part(PrimitiveType.Capsule, new Vector3(0.36f, 1.2f, 0.12f), new Vector3(0.14f, 0.3f, 0.14f), shirt);
+            Part(PrimitiveType.Sphere, new Vector3(0f, 1.78f, 0f), new Vector3(0.42f, 0.42f, 0.42f), skin);      // 머리
+            Part(PrimitiveType.Sphere, new Vector3(-0.09f, 1.82f, 0.19f), new Vector3(0.07f, 0.07f, 0.04f), Color.black); // 눈
+            Part(PrimitiveType.Sphere, new Vector3(0.09f, 1.82f, 0.19f), new Vector3(0.07f, 0.07f, 0.04f), Color.black);
+            var brow = new Color(0.15f, 0.1f, 0.05f);
+            Part(PrimitiveType.Cube, new Vector3(-0.09f, 1.9f, 0.2f), new Vector3(0.12f, 0.025f, 0.02f), brow);    // 화난 눈썹
+            Part(PrimitiveType.Cube, new Vector3(0.09f, 1.9f, 0.2f), new Vector3(0.12f, 0.025f, 0.02f), brow);
+            root.transform.GetChild(8).localRotation = Quaternion.Euler(0, 0, -20f);
+            root.transform.GetChild(9).localRotation = Quaternion.Euler(0, 0, 20f);
+            Part(PrimitiveType.Cube, new Vector3(0f, 1.68f, 0.2f), new Vector3(0.14f, 0.03f, 0.02f), new Color(0.5f, 0.1f, 0.1f)); // 입
+            if (thief) Part(PrimitiveType.Cube, new Vector3(0f, 1.8f, 0.21f), new Vector3(0.44f, 0.1f, 0.02f), Color.black); // 소매치기 복면
+
+            // 머리 위 이름표
+            Transform label = null;
+            try
+            {
+                if (npcFont == null) npcFont = Font.CreateDynamicFontFromOSFont(new[] { "Malgun Gothic", "맑은 고딕", "Arial" }, 48);
+                var lg = new GameObject("Label");
+                lg.transform.SetParent(root.transform, false);
+                lg.transform.localPosition = new Vector3(0f, 2.25f, 0f);
+                var tm = lg.AddComponent<TextMesh>();
+                tm.font = npcFont; tm.text = name; tm.fontSize = 48; tm.characterSize = 0.05f;
+                tm.anchor = TextAnchor.MiddleCenter; tm.alignment = TextAlignment.Center;
+                tm.color = thief ? new Color(0.6f, 1f, 0.6f) : new Color(1f, 0.45f, 0.35f);
+                lg.GetComponent<MeshRenderer>().material = npcFont.material;
+                label = lg.transform;
+            }
+            catch (Exception ex) { Plugin.Log.LogWarning("[ChaosDonation] 진상 이름표 실패: " + ex.Message); }
+
+            // 플레이어에게서 조금 떨어진 매장 바닥에서 등장
+            Vector3 at = RandomPointInStore();
+            for (int i = 0; i < 8 && Refs.Player != null; i++)
+            {
+                var c = RandomPointInStore();
+                var d = c - Refs.Player.position; d.y = 0;
+                if (d.magnitude > 4f && d.magnitude < 14f) { at = c; break; }
+            }
+            at.y = storeFloorY;
+            root.transform.position = at;
+            return new Npc { Go = root, Label = label, Speed = speed, GrabEvery = grabEvery, Force = force, FloorY = storeFloorY, Thief = thief, NextGrab = Time.time + 1f };
+        }
+
+        float storeAreaAt = -999f;
+
+        void StartNpcs(string id, string label, string user, float duration, int count, string name, Color shirt,
+                       float speed, float grabEvery, float force, float radius, bool thief = false)
+        {
+            var existing = active.Find(a => a.Id == id);
+            List<Npc> npcs = existing != null ? (List<Npc>)existing.State : new List<Npc>();
+            for (int i = 0; i < count; i++) npcs.Add(SpawnNpc(name, shirt, speed, grabEvery, force, thief));
+            if (existing != null) { existing.EndTime += duration; existing.User = user; return; }
+            var e = AddTimed(id, label, user, duration, 0.05f,
+                ef => { foreach (var n in npcs) MoveNpc(n, 0.05f, radius); },
+                ef =>
+                {
+                    int thrown = 0;
+                    foreach (var n in npcs) { thrown += n.Thrown; if (n.Go != null) UnityEngine.Object.Destroy(n.Go); }
+                    npcs.Clear();
+                    Plugin.Log.LogInfo($"[ChaosDonation] {label} 끝: 물건 {thrown}개 던짐");
+                });
+            e.State = npcs;
+        }
+
+        Component PickShelfTarget(Vector3 from, float radius)
+        {
+            if (!GameApi.Available) return null;
+            var p = Refs.Player;
+            var center = p != null ? p.position : from;
+            Component best = null; float bestScore = float.MaxValue;
+            float r2 = radius * radius;
+            foreach (var prop in GameApi.AllProps())
+            {
+                if (!GameApi.IsOnShelf(prop)) continue;
+                var pos = prop.transform.position;
+                if ((pos - center).sqrMagnitude > r2) continue;
+                // 가까운 것 위주 + 약간 랜덤
+                float score = (pos - from).sqrMagnitude * UnityEngine.Random.Range(0.6f, 1.4f);
+                if (score < bestScore) { bestScore = score; best = prop; }
+            }
+            return best;
+        }
+
+        void MoveNpc(Npc n, float dt, float radius)
+        {
+            if (n.Go == null) return;
+            var cam = Refs.Cam;
+            if (n.Label != null && cam != null)
+                n.Label.rotation = Quaternion.LookRotation(n.Label.position - cam.transform.position);
+
+            var pos = n.Go.transform.position;
+            var p = Refs.Player;
+            Vector3 goal;
+
+            if (n.Thief && p != null)
+            {
+                // 소매치기: 플레이어에게 달려가 든 물건을 낚아채 던지고 잠깐 도망
+                if (n.LeaveAt > Time.time) goal = pos + n.Wander;
+                else
+                {
+                    goal = p.position;
+                    var d = goal - pos; d.y = 0;
+                    if (d.magnitude < 1.3f && Time.time >= n.NextGrab)
+                    {
+                        bool stole = GameApi.Available && GameApi.ThrowHeld(2.2f);
+                        if (!stole)
+                        {
+                            var t = PickShelfTarget(pos, 4f);
+                            if (t != null) stole = GameApi.ScatterFromShelf(t, (FlatRandom() + Vector3.up * 0.6f) * n.Force);
+                        }
+                        if (stole) { n.Thrown++; Toast("소매치기가 물건을 훔쳐 던졌어요!"); }
+                        n.NextGrab = Time.time + n.GrabEvery;
+                        n.Wander = (pos - p.position).normalized; n.Wander.y = 0;
+                        if (n.Wander.sqrMagnitude < 0.01f) n.Wander = FlatRandom();
+                        n.Wander *= 3f;
+                        n.LeaveAt = Time.time + 1.5f; // 1.5초 도망
+                    }
+                }
+            }
+            else
+            {
+                if (n.Target == null || !GameApi.IsOnShelf(n.Target)) n.Target = PickShelfTarget(pos, radius);
+                if (n.Target != null) goal = n.Target.transform.position;
+                else
+                {
+                    // 선반이 비면 플레이어 근처를 어슬렁거리며 바닥 물건을 걷어참
+                    if (Time.time >= n.LeaveAt) { n.Wander = FlatRandom() * 3f; n.LeaveAt = Time.time + 2f; }
+                    goal = (p != null ? p.position : pos) + n.Wander;
+                }
+
+                var d = goal - pos; d.y = 0;
+                if (Time.time >= n.NextGrab && d.magnitude < 1.4f)
+                {
+                    var away = pos - goal; away.y = 0; // 선반에서 통로 쪽(진상 쪽)으로 던짐
+                    var dir = (away.normalized * 0.8f + FlatRandom() * 0.5f + Vector3.up * 0.7f).normalized;
+                    bool ok = false;
+                    if (n.Target != null) ok = GameApi.ScatterFromShelf(n.Target, dir * n.Force);
+                    else if (GameApi.Available)
+                        foreach (var prop in GameApi.AllProps())
+                            if (GameApi.IsLoose(prop) && (prop.transform.position - pos).sqrMagnitude < 2.5f * 2.5f)
+                            { ok = GameApi.KickLoose(prop, dir * n.Force); break; }
+                    if (ok) n.Thrown++;
+                    n.Target = null;
+                    n.NextGrab = Time.time + n.GrabEvery;
+                }
+            }
+
+            // 이동 (바닥 높이 고정, 선반은 통과)
+            var flat = goal - pos; flat.y = 0;
+            float stop = n.Thief ? 0.9f : 1.0f;
+            if (flat.magnitude > stop)
+            {
+                var step = flat.normalized * Mathf.Min(n.Speed * dt, flat.magnitude - stop);
+                pos += step;
+                n.Go.transform.rotation = Quaternion.Slerp(n.Go.transform.rotation, Quaternion.LookRotation(flat.normalized, Vector3.up), 0.25f);
+                // 걷는 느낌: 살짝 통통
+                pos.y = n.FloorY + Mathf.Abs(Mathf.Sin(Time.time * 12f)) * 0.06f;
+            }
+            else
+            {
+                pos.y = n.FloorY;
+                if (flat.sqrMagnitude > 0.0001f)
+                    n.Go.transform.rotation = Quaternion.Slerp(n.Go.transform.rotation, Quaternion.LookRotation(flat.normalized, Vector3.up), 0.25f);
+            }
+            n.Go.transform.position = pos;
         }
 
         // ================= 화면 표시 =================
