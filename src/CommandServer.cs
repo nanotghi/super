@@ -189,6 +189,24 @@ namespace ChaosDonation
                 });
                 Respond(ctx, 200, "{\"ok\":true}");
             }
+            else if (path == "/api/modes" && req.HttpMethod == "POST")
+            {
+                string body;
+                using (var sr = new StreamReader(req.InputStream, Encoding.UTF8)) body = sr.ReadToEnd();
+                var f = ParseQuery(body);
+                var modes = new System.Collections.Generic.Dictionary<string, string>();
+                foreach (var kv in f)
+                {
+                    var id = (kv.Key ?? "").Trim().ToLowerInvariant();
+                    if (EffectManager.Labels.ContainsKey(id) && DonationService.ValidMode(kv.Value)) modes[id] = kv.Value.Trim().ToLowerInvariant();
+                }
+                plugin.MainThread.Enqueue(() =>
+                {
+                    try { plugin.Donations.SaveModes(modes); plugin.Notice("효과 실행 방식을 저장했어요"); }
+                    catch (Exception e) { plugin.Notice("실행 방식 저장 실패: " + e.Message); }
+                });
+                Respond(ctx, 200, "{\"ok\":true}");
+            }
             else if (path == "/api/map-reset" && req.HttpMethod == "POST")
             {
                 plugin.MainThread.Enqueue(() =>

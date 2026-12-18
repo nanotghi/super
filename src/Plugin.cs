@@ -13,7 +13,7 @@ namespace ChaosDonation
     {
         public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
         public const string PluginName = "ChaosDonation";
-        public const string PluginVersion = "0.8.0";
+        public const string PluginVersion = "0.9.0";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -37,6 +37,19 @@ namespace ChaosDonation
         // 백그라운드(HTTP) 스레드 → 메인 스레드로 넘기는 대기열
         internal readonly ConcurrentQueue<EffectRequest> Pending = new ConcurrentQueue<EffectRequest>();
         internal volatile string StatusJson = "{\"ok\":true}";
+        // 후원 기록 (모든 채널) — 조작판에 보여 줌. 백그라운드 스레드에서도 씀
+        readonly object feedLock = new object();
+        readonly List<string> feed = new List<string>();
+        internal void Feed(string text)
+        {
+            lock (feedLock)
+            {
+                feed.Add(DateTime.Now.ToString("HH:mm:ss") + "  " + text);
+                if (feed.Count > 100) feed.RemoveAt(0);
+            }
+        }
+        internal List<string> FeedSnapshot() { lock (feedLock) return new List<string>(feed); }
+
         internal readonly ConcurrentQueue<Action> MainThread = new ConcurrentQueue<Action>(); // 브라우저 조작판 → 메인 스레드
 
         CommandServer server;

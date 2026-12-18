@@ -116,6 +116,12 @@ namespace ChaosDonation
                 if (partners.Count > MaxPartners) partners = partners.Take(MaxPartners).ToList();
                 Partners = partners;
 
+                var modes = new Dictionary<string, string>();
+                if (MiniJson.Get(root, "effectModes") is Dictionary<string, object> md)
+                    foreach (var kv in md)
+                        if (kv.Value is string mv && ValidMode(mv.Trim().ToLowerInvariant())) modes[kv.Key.Trim().ToLowerInvariant()] = mv.Trim().ToLowerInvariant();
+                EffectModes = modes;
+
                 var rules = new List<Rule>();
                 if (MiniJson.Get(root, "rules") is List<object> list)
                     foreach (var o in list) rules.Add(ParseRule(o));
@@ -306,6 +312,49 @@ namespace ChaosDonation
             return amounts.SequenceEqual(OldDefaultAmounts);
         }
 
+        // ================= 효과별 실행 방식 =================
+        // queue = 대기열(한 번에 하나씩) · stack = 바로 적용(같은 효과면 시간 합산) · clear = 바로 적용 + 대기열 비우기
+        public static readonly Dictionary<string, string> DefaultModes = new Dictionary<string, string>
+        {
+            ["magnet"] = "queue", ["clean_fairy"] = "queue", ["tidy_helper"] = "queue", ["autopilot"] = "queue",
+            ["slow"] = "stack", ["oil_hands"] = "stack", ["leaky_bag"] = "stack", ["prank"] = "stack",
+            ["pickpocket"] = "stack", ["villain"] = "stack", ["villain_pro"] = "stack",
+            ["chaos"] = "stack", ["chaos_plus"] = "stack",
+            ["robot_vacuum"] = "stack", ["robot_vacuum_plus"] = "stack",
+            ["store_reset"] = "clear",
+        };
+        public static bool ValidMode(string m) => m == "queue" || m == "stack" || m == "clear";
+        public Dictionary<string, string> EffectModes = new Dictionary<string, string>();
+
+        public string ModeOf(string effectId)
+        {
+            if (effectId != null && EffectModes.TryGetValue(effectId, out var m)) return m;
+            return effectId != null && DefaultModes.TryGetValue(effectId, out var dm) ? dm : "stack";
+        }
+
+        /// <summary>조작판에서 저장: 파일의 effectModes 만 바꿈</summary>
+        public void SaveModes(Dictionary<string, string> modes)
+        {
+            var path = ConfigFilePath;
+            var text = File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : DefaultConfig;
+            var obj = new StringBuilder("{");
+            int n = 0;
+            foreach (var kv in modes)
+            {
+                if (!ValidMode(kv.Value)) continue;
+                if (n++ > 0) obj.Append(", ");
+                obj.Append('"').Append(MiniJson.Escape(kv.Key)).Append("\": \"").Append(kv.Value).Append('"');
+            }
+            obj.Append('}');
+            var re = new Regex("\"effectModes\"\\s*:\\s*\\{[^}]*\\}");
+            if (re.IsMatch(text)) text = re.Replace(text, m => "\"effectModes\": " + obj, 1);
+            else text = text.Insert(text.IndexOf('{') + 1, "\n  \"effectModes\": " + obj + ",");
+            MiniJson.Parse(text);
+            File.WriteAllText(path, text, new UTF8Encoding(false));
+            Load();
+            Plugin.Log.LogInfo("[ChaosDonation] 효과 실행 방식 저장: " + string.Join(", ", EffectModes.Select(kv => kv.Key + "=" + kv.Value)));
+        }
+
         static string SetJsonString(string json, string key, string value)
         {
             var esc = MiniJson.Escape(value ?? "");
@@ -457,12 +506,17 @@ namespace ChaosDonation
             bool partner = partnerInfo != null;
             string PartnerName = partnerInfo?.Name ?? "상대";
             var who = partner ? $"[{PartnerName} 채널] " : "";
+            string owner = partner ? PartnerName : "내";
+            string tag = d.IsTest ? "[테스트] " : "";
+            string boxText = "";
             Plugin.Log.LogInfo($"[ChaosDonation] 💰 {who}{d.Nickname}  {d.Amount:N0}원  \"{d.Message}\"");
 
             var rule = PickRule(d.Amount, d.Message);
+            void FeedResult(string where) => _plugin.Feed($"{tag}{owner} 채널 · {d.Nickname} {d.Amount:N0}원 → {boxText}{rule.Label} · {where}");
             if (rule == null)
             {
                 Plugin.Log.LogInfo("[ChaosDonation]    (해당 금액/키워드 효과 없음)");
+                _plugin.Feed($"{tag}{owner} 채널 · {d.Nickname} {d.Amount:N0}원 → 효과 없음 (감사 알림)");
                 _plugin.Notice($"{who}{d.Nickname}님 {d.Amount:N0}원 후원 감사합니다!");
                 return;
             }
@@ -475,6 +529,7 @@ namespace ChaosDonation
                 rule = OpenBox(rule, seed);
                 if (rule == null) return;
                 Plugin.Log.LogInfo($"[ChaosDonation]    🎁 {boxName} 개봉! → {rule.Label}");
+                boxText = $"🎁{boxName} → ";
             }
             if (string.IsNullOrEmpty(rule.Effect)) return;
 
@@ -484,22 +539,25 @@ namespace ChaosDonation
             switch (CurrentRole)
             {
                 case "host":
-                    if (!partner) { Send(rule, d.Nickname, d.Message); return; }
+                    if (!partner) { FeedResult("이 PC(방장)에서 실행"); Send(rule, d.Nickname, d.Message); return; }
                     // 상대 채널 후원: 매장 효과만 여기서 실행 (개인 효과는 상대 PC 가 실행)
-                    if (isWorld) { Send(rule, $"{d.Nickname}@{PartnerName}", d.Message, PartnerName); return; }
+                    if (isWorld) { FeedResult("이 PC(방장)에서 매장 효과 실행"); Send(rule, $"{d.Nickname}@{PartnerName}", d.Message, PartnerName); return; }
                     Plugin.Log.LogInfo("[ChaosDonation]    ↪ 상대 캐릭터 효과 — 상대 PC 에서 실행됨");
+                    FeedResult(d.IsTest ? $"{PartnerName} 캐릭터 효과 (테스트라 {PartnerName} PC 는 모름)" : $"{PartnerName} PC 에서 {PartnerName} 캐릭터에 실행");
                     SendNotice($"{rule.Label} ({PartnerName}에게)", d.Nickname);
                     return;
 
                 case "client":
                     if (partner)
                     {
-                        // 방장 채널 후원: 효과는 방장 PC 가 실행, 여기는 알림만
+                        // 방장·다른 참가자 채널 후원: 효과는 방장 PC / 그 사람 PC 가 실행, 여기는 알림만
+                        FeedResult(isWorld ? "방장 PC 에서 매장 효과 실행" : $"{PartnerName} PC 에서 {PartnerName} 캐릭터에 실행");
                         SendNotice(isWorld ? rule.Label : $"{rule.Label} ({PartnerName}에게)", $"{d.Nickname}@{PartnerName}");
                         return;
                     }
-                    if (!isWorld) { Send(rule, d.Nickname, d.Message); return; }
+                    if (!isWorld) { FeedResult("이 PC 에서 내 캐릭터에 실행"); Send(rule, d.Nickname, d.Message); return; }
                     Plugin.Log.LogInfo("[ChaosDonation]    ↪ 매장 효과 — 방장 PC 에서 실행됨");
+                    FeedResult(d.IsTest ? "매장 효과 — 테스트라 방장 PC 는 모름" : "방장 PC 에서 매장 효과 실행");
                     if (d.IsTest)
                     {
                         // 테스트 후원은 이 PC 안에서만 일어나서 방장 PC 는 모름 → 매장 효과 테스트 방법 안내
@@ -513,9 +571,11 @@ namespace ChaosDonation
                     if (partner)
                     {
                         // 멀티가 아닐 때 상대 채널 후원: 알림만
+                        FeedResult("알림만 (지금 멀티 아님)");
                         SendNotice(rule.Label + $" ({PartnerName} 채널)", d.Nickname);
                         return;
                     }
+                    FeedResult("이 PC 에서 실행");
                     Send(rule, d.Nickname, d.Message);
                     return;
             }

@@ -17,6 +17,7 @@ namespace ChaosDonation
         public Action<ActiveEffect> OnTick;
         public Action<ActiveEffect> OnEnd;
         public object State;
+        public bool FromQueue; // 대기열에서 꺼내 시작한 효과 (이게 끝나야 다음 대기열 효과 시작)
     }
 
     internal class EffectManager
@@ -79,9 +80,24 @@ namespace ChaosDonation
         {
             string id = (r.id ?? "").Trim().ToLowerInvariant();
             bool instant = id == "notice" || (GameApi.Available && GameApi.IsClient && DonationService.WorldEffects.Contains(id));
-            if (instant || !QueueEffects) { Start(r); return; }
-            waiting.Enqueue(r);
             string label = Labels.TryGetValue(id, out var l) ? l : id;
+            string mode = plugin.Donations != null ? plugin.Donations.ModeOf(id) : "queue";
+            if (mode == "clear")
+            {
+                // 매장 초기화 등: 기다리던 효과를 전부 취소하고 바로 실행
+                int n = waiting.Count;
+                waiting.Clear();
+                if (n > 0)
+                {
+                    Toast($"{label}! 대기 중이던 효과 {n}개 취소");
+                    plugin.Feed($"⏹ {label} 때문에 대기 중이던 효과 {n}개 취소");
+                    Plugin.Log.LogInfo($"[ChaosDonation] {label}: 대기열 {n}개 비움");
+                }
+                Start(r);
+                return;
+            }
+            if (instant || !QueueEffects || mode == "stack") { Start(r); return; } // 바로 적용 (같은 효과면 시간 합산)
+            waiting.Enqueue(r);
             if (active.Count > 0 || waiting.Count > 1 || Time.time < nextStartAt)
             {
                 Toast($"{(string.IsNullOrEmpty(r.user) ? "익명" : r.user)}님 → {label} (대기 {waiting.Count}번째)");
@@ -93,11 +109,16 @@ namespace ChaosDonation
 
         void PumpQueue(float now)
         {
-            if (active.Count > 0) { nextStartAt = Mathf.Max(nextStartAt, now + GapSeconds); return; }
+            // 대기열에서 시작한 효과가 돌고 있으면 기다림 (바로 적용 효과는 대기열을 막지 않음)
+            if (active.Exists(a => a.FromQueue)) { nextStartAt = Mathf.Max(nextStartAt, now + GapSeconds); return; }
             if (waiting.Count == 0 || now < nextStartAt) return;
             var r = waiting.Dequeue();
             nextStartAt = now + GapSeconds; // 순간 효과(청소 요정 등)도 다음 효과까지 잠깐 쉼
+            string id = (r.id ?? "").Trim().ToLowerInvariant();
+            var before = new HashSet<ActiveEffect>(active);
+            plugin.Feed($"▶ 대기열에서 시작: {(Labels.TryGetValue(id, out var ql) ? ql : id)} ({(string.IsNullOrEmpty(r.user) ? "익명" : r.user)}, 남은 대기 {waiting.Count}개)");
             Start(r);
+            foreach (var a in active) if (!before.Contains(a) && a.Id == id) a.FromQueue = true;
         }
 
         public void Start(EffectRequest r)
@@ -740,10 +761,9 @@ namespace ChaosDonation
             if (existing != null) bots = (List<Bot>)existing.State;
             else bots = new List<Bot>();
 
-            var p = Refs.Player;
+            // 이미 돌고 있으면 시간만 합산 (로봇 추가 소환 없음 → 렉/멀티 부담 방지)
+            if (existing != null) { existing.EndTime += duration; existing.User = user; Toast($"{label} 시간 +{duration:0}초"); return; }
             for (int i = 0; i < count && bots.Count < MaxBotsPerEffect; i++) bots.Add(SpawnBot(SpawnPointNearPlayer()));
-
-            if (existing != null) { existing.EndTime += duration; existing.User = user; return; }
 
             var e = AddTimed(id, label, user, duration, 0.05f,
                 ef => { foreach (var b in bots) MoveBot(b, 0.05f); },
@@ -992,8 +1012,9 @@ namespace ChaosDonation
         {
             var existing = active.Find(a => a.Id == id);
             List<Npc> npcs = existing != null ? (List<Npc>)existing.State : new List<Npc>();
+            // 이미 돌고 있으면 시간만 합산 (진상 추가 등장 없음)
+            if (existing != null) { existing.EndTime += duration; existing.User = user; Toast($"{label} 시간 +{duration:0}초"); return; }
             for (int i = 0; i < count && npcs.Count < MaxNpcsPerEffect; i++) npcs.Add(SpawnNpc(name, shirt, speed, grabEvery, force, thief));
-            if (existing != null) { existing.EndTime += duration; existing.User = user; return; }
             var e = AddTimed(id, label, user, duration, 0.05f,
                 ef => { foreach (var n in npcs) MoveNpc(n, 0.05f, radius); },
                 ef =>

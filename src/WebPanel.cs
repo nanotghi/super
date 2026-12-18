@@ -41,7 +41,17 @@ namespace ChaosDonation
                 if (!first) sb.Append(',');
                 first = false;
                 sb.Append("{\"id\":\"").Append(kv.Key).Append("\",\"label\":\"").Append(MiniJson.Escape(kv.Value))
-                  .Append("\",\"world\":").Append(DonationService.WorldEffects.Contains(kv.Key) ? "true" : "false").Append('}');
+                  .Append("\",\"world\":").Append(DonationService.WorldEffects.Contains(kv.Key) ? "true" : "false")
+                  .Append(",\"mode\":\"").Append(d.ModeOf(kv.Key)).Append("\"}");
+            }
+            sb.Append("],");
+
+            sb.Append("\"history\":[");
+            var feed = p.FeedSnapshot();
+            for (int i = feed.Count - 1; i >= 0; i--)
+            {
+                if (i < feed.Count - 1) sb.Append(',');
+                sb.Append('"').Append(MiniJson.Escape(feed[i])).Append('"');
             }
             sb.Append("],");
 
@@ -74,7 +84,7 @@ main{max-width:1100px;margin:0 auto;padding:20px;display:grid;grid-template-colu
 section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
 section.wide{grid-column:1/-1}h2{margin:0 0 12px;font-size:16px}
 label{display:block;font-size:13px;color:var(--dim);margin:10px 0 4px}
-input{width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--line);background:#0e1216;color:var(--text);font:inherit}
+input,select{width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--line);background:#0e1216;color:var(--text);font:inherit}
 .row{display:flex;gap:8px;align-items:center}.row>input{flex:1}
 button{cursor:pointer;border:1px solid var(--line);background:#232b34;color:var(--text);border-radius:8px;padding:9px 12px;font:inherit;white-space:nowrap}
 button:hover{border-color:var(--acc)}button.main{background:var(--acc);color:#04140d;border:none;font-weight:bold;width:100%;margin-top:14px;padding:12px}
@@ -125,6 +135,8 @@ button.sm{padding:6px 9px;font-size:13px}
 <div class=""grid"" id=""effects""></div>
 </section>
 <section class=""wide""><h2>지금 걸린 효과</h2><div id=""active""></div></section>
+<section class=""wide""><h2>후원 기록 (모든 채널)</h2><div class=""hint"">내 채널·같이 하는 사람 채널에 들어온 후원과, 그 효과가 어디서 실행됐는지 (최근 100개). 모든 PC가 모든 채널을 듣고 있어서 각자 화면에 똑같이 보여요.</div><div id=""history"" style=""max-height:320px;overflow:auto;font-size:13px;line-height:1.7""></div></section>
+<section class=""wide""><h2>효과 실행 방식</h2><div class=""hint""><b>대기열</b>: 앞 효과가 끝나야 시작 · <b>바로 적용</b>: 들어오면 바로 실행, 같은 효과가 이미 돌고 있으면 시간만 합산 · <b>바로 적용 + 대기열 비우기</b>: 바로 실행하고 기다리던 효과를 전부 취소</div><div class=""grid"" id=""modes""></div></section>
 </main><div id=""toast""></div>
 <script>
 const $=id=>document.getElementById(id);let st=null,inited=false,selRole='auto',lastBtnKey='';
@@ -148,6 +160,7 @@ async function refresh(){
  $('pts').innerHTML=st.partners.map(p=>`<span class=""pill"">${esc(p.name)}: <span class=""${cls(p.status)}"">${esc(p.status||'-')}</span></span>`).join(' ');
  if(!inited){inited=true;$('my').value=st.myChannelId;chk('my');selRole=st.role;drawRoles();
   for(let i=1;i<=NP;i++){const p=st.partners[i-1];$('p'+i).value=p?p.id:'';$('n'+i).value=p?p.name:'';chk('p'+i)}
+  drawModes();
   $('effects').innerHTML=st.effects.map(e=>`<button class=""eff ${e.world?'world':'personal'}"" onclick=""effect('${e.id}')"">${esc(e.label)}<small>${e.id}</small></button>`).join('');}
  const t=targets(),key=JSON.stringify(t)+st.rules.map(r=>r.amount+r.label).join();
  if(key!=lastBtnKey){lastBtnKey=key;
@@ -156,7 +169,12 @@ async function refresh(){
   $('donhint').textContent=st.currentRole=='host'?'방장 PC: 같이 하는 사람 채널로 들어온 후원도 흉내 낼 수 있어요.':'다른 사람 채널 후원 흉내는 방장 PC에서만 보여요.';}
  const a=(st.game&&st.game.active)||[];const lab=Object.fromEntries(st.effects.map(e=>[e.id,e.label]));
  const wq=(st.game&&st.game.waiting)||[];$('active').innerHTML=(a.length?a.map(x=>`<div>▶ <b>${esc(lab[x.id]||x.id)}</b> ${x.remaining}초 <span style=color:var(--dim)>(${esc(x.user)})</span></div>`).join(''):'<span style=color:var(--dim)>없음</span>')+wq.map((x,i)=>`<div style=color:var(--dim)>⏳ ${i+1}. ${esc(lab[x.id]||x.id)} (${esc(x.user)})</div>`).join('');
+ const h=st.history||[];$('history').innerHTML=h.length?h.map(x=>`<div>${esc(x)}</div>`).join(''):'<span style=color:var(--dim)>아직 후원 없음</span>';
 }
+const MODES=[['queue','대기열'],['stack','바로 적용 (시간 합산)'],['clear','바로 적용 + 대기열 비우기']];
+function drawModes(){$('modes').innerHTML=st.effects.filter(e=>e.id!='notice').map(e=>`<label class=""mode"" style=""display:flex;flex-direction:column;gap:4px;font-size:13px"">${esc(e.label)}<select data-id=""${e.id}"" onchange=""saveModes()"">${MODES.map(m=>`<option value=""${m[0]}""${m[0]==e.mode?' selected':''}>${m[1]}</option>`).join('')}</select></label>`).join('')}
+async function saveModes(){const body=new URLSearchParams();document.querySelectorAll('#modes select').forEach(s=>body.append(s.dataset.id,s.value));
+ const r=await (await fetch('/api/modes',{method:'POST',body})).json();toast(r.ok?'실행 방식을 저장했어요':'저장 실패: '+(r.error||''))}
 async function effect(id){const d=$('dur').value;await get('/effect?id='+id+(d?'&duration='+d:'')+'&user='+encodeURIComponent('테스트'));toast('실행: '+id)}
 async function donate(a,m,p){if(!a){toast('금액을 넣어 주세요');return}await get('/donate?amount='+a+'&message='+encodeURIComponent(m||'')+(p?'&partner='+p:''));toast((p?(st.partners[p-1]||{name:'상대'}).name+' 채널 ':'')+a.toLocaleString()+'원 후원 흉내')}
 let found=[];
