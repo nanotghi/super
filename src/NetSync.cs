@@ -136,7 +136,7 @@ namespace ChaosDonation
 
             if (now >= nextProxies)
             {
-                nextProxies = now + 0.125f; // 초당 8번
+                nextProxies = now + (NetGuard.Congested ? 0.25f : 0.125f); // 초당 8번 (통신이 밀리면 4번)
                 try { SendProxies(plugin, me, host, peers, now); }
                 catch (Exception e) { Disable("진상 위치 보내기", e); return; }
             }

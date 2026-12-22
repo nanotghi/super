@@ -155,6 +155,7 @@ namespace ChaosDonation
                 BuildFastAccessors();
 
                 var harmony = new Harmony(Plugin.PluginGuid);
+                if (tMulti != null) NetGuard.Install(harmony, tMulti); // 날아가는 물건 위치 전송 묶기 (멀티 끊김 방지)
                 PatchPostfix(harmony, AccessTools.Method(tPlayer, "GetPlayerSpeed"), nameof(SpeedPostfix));
                 PatchPostfix(harmony, AccessTools.Method(tPlayer, "GetThrowForce"), nameof(ThrowPostfix));
                 var mThrowHeldTarget = AccessTools.Method(tPlayer, "ThrowHeldPropObject");
@@ -283,6 +284,7 @@ namespace ChaosDonation
             try { return p.GetValue(null); } catch { return null; }
         }
         static object Multi => CoreGet(pMulti) is Object o && o != null ? o : null;
+        internal static object MultiInstance => Multi;
         static object Events => CoreGet(pEvent) is Object o && o != null ? o : null;
 
         /// <summary>게임 자체 기능 '맵 초기화' (설정 메뉴의 맵 초기화와 같음). 멀티 중에는 게임이 막아 둠</summary>
@@ -318,7 +320,10 @@ namespace ChaosDonation
         static void RefillWorld()
         {
             float now = Time.unscaledTime;
-            worldTokens = Mathf.Min(WorldOpsBurst, worldTokens + (now - worldTokensAt) * WorldOpsPerSecond);
+            // 통신이 밀리거나 날아다니는 물건이 너무 많으면 초당 2개로 천천히 (멈추지는 않음)
+            bool relaxed = NetGuard.Relaxed;
+            float rate = relaxed ? WorldOpsPerSecond : Mathf.Min(2f, WorldOpsPerSecond);
+            worldTokens = Mathf.Min(relaxed ? WorldOpsBurst : 2f, worldTokens + (now - worldTokensAt) * rate);
             worldTokensAt = now;
         }
 
@@ -534,7 +539,8 @@ namespace ChaosDonation
             if (notifyQueue.Count == 0) { notifyBudget = 0f; return; }
             var m = Multi;
             if (m == null) { notifyQueue.Clear(); notifySet.Clear(); return; }
-            notifyBudget = Mathf.Min(notifyBudget + NotifyPerSecond * Time.unscaledDeltaTime, 3f);
+            float nps = NetGuard.Congested ? Mathf.Min(5f, NotifyPerSecond) : NotifyPerSecond; // 통신이 밀리면 천천히
+            notifyBudget = Mathf.Min(notifyBudget + nps * Time.unscaledDeltaTime, 3f);
             while (notifyBudget >= 1f && notifyQueue.Count > 0)
             {
                 var prop = notifyQueue[0];

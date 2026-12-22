@@ -13,7 +13,7 @@ namespace ChaosDonation
     {
         public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
         public const string PluginName = "ChaosDonation";
-        public const string PluginVersion = "0.9.4";
+        public const string PluginVersion = "0.9.5";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -31,6 +31,8 @@ namespace ChaosDonation
         internal ConfigEntry<bool> ShowOverlay;
         internal ConfigEntry<int> MaxPlayers;
         internal ConfigEntry<float> StoreResetBurst;
+        internal ConfigEntry<float> PosesPerSecond;
+        internal ConfigEntry<int> MaxFlying;
         float nextStatusAt;
         internal ConfigEntry<float> WorldOpsPerSecond, EffectGap;
         internal ConfigEntry<bool> QueueEffects;
@@ -77,6 +79,12 @@ namespace ChaosDonation
             WorldOpsPerSecond = Config.Bind("Multiplayer", "WorldOpsPerSecond", 20f,
                 "멀티 중 후원 효과가 매장 물건을 옮기는 최대 개수(초당). 너무 크면 Steam P2P 가 끊김(TransportUnavailable). 끊기면 낮추기");
             GameApi.WorldOpsPerSecond = Mathf.Clamp(WorldOpsPerSecond.Value, 2f, 200f);
+            PosesPerSecond = Config.Bind("Multiplayer", "ThrownPropPosesPerSecond", 400f,
+                "방장 PC 가 날아가는 물건 위치를 참가자 1명에게 보내는 초당 최대 메시지 수 (게임 기본은 물건마다 초당 30번이라 물건이 많이 날면 끊김). 물건이 많을수록 한 물건의 갱신 간격만 늘어나고, 내려앉은 위치는 정확히 전송. 참가자 핑이 튀면 낮추기");
+            NetGuard.PoseBudgetPerSecond = Mathf.Clamp(PosesPerSecond.Value, 30f, 3000f);
+            MaxFlying = Config.Bind("Multiplayer", "MaxFlyingItems", 100,
+                "방장 PC 에서 동시에 날아다니는 물건이 이 수를 넘으면, 내려앉을 때까지 모드가 새로 날리는 속도를 잠깐 늦춤 (멈추지는 않음)");
+            NetGuard.MaxFlyingItems = Mathf.Clamp(MaxFlying.Value, 10, 2000);
             QueueEffects = Config.Bind("Effects", "QueueEffects", true,
                 "후원 효과를 한 번에 하나씩 차례대로 실행 (끄면 들어오는 즉시 겹쳐서 실행)");
             EffectGap = Config.Bind("Effects", "EffectGapSeconds", 2f,
@@ -161,6 +169,9 @@ namespace ChaosDonation
 
             Donations.UpdateRole();
             MaybeAutoPopup();
+            long tg = Perf.Now;
+            try { NetGuard.Update(); } catch (Exception e) { Log.LogWarning("[ChaosDonation] 멀티 통신 확인 오류: " + e.Message); }
+            Perf.Note("멀티 통신 확인", tg);
             effects.Tick();
             long tn = Perf.Now;
             try { NetSync.Update(this); } catch (Exception e) { Log.LogWarning("[ChaosDonation] 모드 통신 오류: " + e.Message); }
@@ -208,6 +219,8 @@ namespace ChaosDonation
             if (!string.IsNullOrEmpty(Donations.PartnerStatus)) line += $"  /  {Donations.PartnerStatus}";
             var net = NetSync.Status;
             if (!string.IsNullOrEmpty(net)) line += "  /  " + net;
+            var guard = NetGuard.StatusText;
+            if (!string.IsNullOrEmpty(guard)) line += "  /  " + guard;
             float y = Screen.height * Mathf.Clamp01(OverlayY.Value) - 30f;
             var old = statusStyle.normal.textColor;
             statusStyle.normal.textColor = new Color(0f, 0f, 0f, 0.85f);
