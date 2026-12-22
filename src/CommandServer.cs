@@ -207,6 +207,23 @@ namespace ChaosDonation
                 });
                 Respond(ctx, 200, "{\"ok\":true}");
             }
+            else if (path == "/api/reset-fly" && req.HttpMethod == "POST")
+            {
+                string body;
+                using (var sr = new StreamReader(req.InputStream, Encoding.UTF8)) body = sr.ReadToEnd();
+                var f = ParseQuery(body);
+                if (!int.TryParse(f["percent"], out var pct) || !int.TryParse(f["max"], out var max))
+                {
+                    Respond(ctx, 200, "{\"ok\":false,\"error\":\"숫자를 확인해 주세요\"}");
+                    return;
+                }
+                plugin.MainThread.Enqueue(() =>
+                {
+                    plugin.SetResetFly(pct, max);
+                    plugin.Notice($"매장 초기화: 진열된 물건 전부 '정리 안 됨' + 그중 {EffectManager.StoreResetFlyPercent}% (최대 {EffectManager.StoreResetFlyMax}개) 날리기로 저장");
+                });
+                Respond(ctx, 200, "{\"ok\":true}");
+            }
             else if (path == "/api/map-reset" && req.HttpMethod == "POST")
             {
                 plugin.MainThread.Enqueue(() =>

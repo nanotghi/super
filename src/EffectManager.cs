@@ -529,9 +529,92 @@ namespace ChaosDonation
             GameRefs.Throw(target, away, 9f);
         }
 
+        public static int StoreResetFlyPercent = 30; // 매장 초기화 때 하늘로 날릴 비율(%)
+        public static int StoreResetFlyMax = 300;    // 하늘로 날릴 최대 개수
+
+        /// <summary>
+        /// 매장 초기화 (섞은 방식)
+        /// 1) 시작하자마자 진열된 물건을 전부 선반 칸에서 뺌 (제자리, '정리 안 됨') → 정리 개수 바로 0
+        /// 2) 그중 일부(기본 30%, 최대 300개)를 무작위로 골라 하늘로 날려 매장 바닥 아무 데나 떨굼
+        /// 나머지는 선반 위 제자리에 그대로 → 하나씩 집어서 다시 꽂아야 정리 개수가 올라감
+        /// </summary>
         void StartStoreReset(string id, string label, string user, float duration)
         {
             if (active.Exists(a => a.Id == id)) return; // 이미 진행 중이면 무시
+            if (!GameApi.Available) { StartStoreResetLegacy(id, label, user, duration); return; }
+            shelfPullUntil = float.MaxValue;
+
+            var shelved = new List<Component>();
+            foreach (var prop in GameApi.AllProps())
+                if (prop != null && GameApi.IsOnShelf(prop)) shelved.Add(prop);
+            for (int i = shelved.Count - 1; i > 0; i--) // 섞기 (날릴 물건이 매장 곳곳에서 고르게 나오게)
+            {
+                int j = UnityEngine.Random.Range(0, i + 1);
+                var t = shelved[i]; shelved[i] = shelved[j]; shelved[j] = t;
+            }
+            SetStoreArea(shelved.ConvertAll(c => c.gameObject));
+            int flyCount = Mathf.Clamp(Mathf.RoundToInt(shelved.Count * Mathf.Clamp(StoreResetFlyPercent, 0, 100) / 100f), 0, Mathf.Max(0, StoreResetFlyMax));
+            float flingRate = Mathf.Max(10f, flyCount / Mathf.Max(0.3f, StoreResetBurstSeconds));
+            float flingAcc = 0f;
+            int idx = 0, unshelved = 0, flyIdx = 0, flung = 0;
+            bool phase1Done = false;
+            var flungList = new List<GameObject>();
+            float hardEnd = Time.time + duration + 120f; // 아무리 늦어도 이때는 끝냄
+            // 멀티 중에는 초당 조작 수 제한 때문에 날리기가 더 걸림 → 효과 시간을 그만큼 늘림
+            if (GameApi.InMultiplayer) duration = Mathf.Max(duration, flyCount / Mathf.Max(1f, GameApi.WorldOpsPerSecond) + 5f);
+            Plugin.Log.LogInfo($"[ChaosDonation] 매장 초기화 시작: 진열된 물건 {shelved.Count}개 전부 '정리 안 됨'으로 + 그중 {flyCount}개({StoreResetFlyPercent}%, 최대 {StoreResetFlyMax}개) 하늘로 · 매장 범위 {storeArea.size.x:0}x{storeArea.size.z:0}m");
+            AddTimed(id, label, user, duration, 0f, e =>
+            {
+                // 1) 정리 상태 초기화: 한 프레임에 120개씩 선반 칸에서 뺌 (보통 0.1~0.3초 → 정리 개수 0)
+                if (!phase1Done)
+                {
+                    for (int n = 0; n < 120 && idx < shelved.Count; n++)
+                        if (GameApi.UnshelveInPlace(shelved[idx++])) unshelved++;
+                    if (e.EndTime - Time.time < 0.5f) e.EndTime = Time.time + 0.5f;
+                    if (idx < shelved.Count) return;
+                    phase1Done = true;
+                    Plugin.Log.LogInfo($"[ChaosDonation] 매장 초기화: {unshelved}개를 선반 칸에서 뺌 → 정리 개수 0 (참가자 화면은 몇 초 안에 따라옴)");
+                    Toast($"매장 초기화! 정리된 물건 {unshelved}개가 전부 '정리 안 됨'");
+                }
+                // 2) 고른 물건을 하늘로 날림 (멀티는 초당 조작 수 제한·통신 상태에 맞춰 천천히)
+                flingAcc = Mathf.Min(flingAcc + flingRate * Time.deltaTime, 120f); // 한 프레임 최대 120개
+                int per = (int)flingAcc;
+                flingAcc -= per;
+                for (int n = 0; n < per && flyIdx < flyCount; n++)
+                {
+                    if (!GameApi.HasWorldBudget) break; // 멀티: 이번엔 여기까지
+                    var prop = shelved[flyIdx++];
+                    if (prop == null) continue;
+                    var go = prop.gameObject;
+                    // 선반 꼭대기보다 위에서 출발 (제자리에서 위로 날리면 윗칸 선반 판에 막힘) → 하늘로 솟았다가 매장 바닥 무작위 위치로
+                    var gp = go.transform.position;
+                    var launch = new Vector3(gp.x, Mathf.Max(gp.y, storeTopY) + UnityEngine.Random.Range(0.3f, 1.0f), gp.z);
+                    var vel = ArcToRandomFloor(launch, UnityEngine.Random.Range(9f, 14f));
+                    if (GameApi.FlingLoose(prop, vel, launch)) { flung++; TrackStray(go); flungList.Add(go); }
+                }
+                bool done = flyIdx >= flyCount;
+                if (!done && e.EndTime - Time.time < 0.5f && Time.time < hardEnd) e.EndTime = Time.time + 0.5f;
+                if (done && e.EndTime > Time.time + 2f) e.EndTime = Time.time + 2f; // 다 날렸으면 곧 끝
+            }, e =>
+            {
+                // 효과가 끝나도 날아간 물건은 한동안 계속 지켜보며 선반·매장 밖에 멈춘 것을 바닥으로 내림
+                float until = Time.time + (GameApi.InMultiplayer ? 90f : 30f);
+                shelfPullUntil = Time.time + (GameApi.InMultiplayer ? 20f : 8f);
+                strays.RemoveAll(kv => kv.Key == null);
+                var tracked = new HashSet<GameObject>();
+                for (int i = 0; i < strays.Count; i++)
+                {
+                    tracked.Add(strays[i].Key);
+                    if (strays[i].Value < until) strays[i] = new KeyValuePair<GameObject, float>(strays[i].Key, until);
+                }
+                foreach (var g in flungList) if (g != null && !tracked.Contains(g)) strays.Add(new KeyValuePair<GameObject, float>(g, until));
+                Plugin.Log.LogInfo($"[ChaosDonation] 매장 초기화 끝: {unshelved}개 '정리 안 됨', 그중 {flung}개 날림 (고른 {flyCount}개 중), 떨어진 물건 {until - Time.time:0}초 더 정리");
+            });
+        }
+
+        /// <summary>예전 방식 (게임 함수를 못 찾았을 때만): 선반 물건을 전부 날림</summary>
+        void StartStoreResetLegacy(string id, string label, string user, float duration)
+        {
             shelfPullUntil = float.MaxValue;
             var all = new List<GameObject>();
             float nextScan = 0f;
@@ -621,17 +704,41 @@ namespace ChaosDonation
         float strayLogAt;
         float shelfPullUntil; // 이때까지는 날아가다 선반에 올라간 물건도 바닥으로 내림 (그 뒤엔 사람이 진열한 걸로 봄)
 
+        string storeAreaScene = "";
+
         void SetStoreArea(List<GameObject> shelved)
         {
             var p = Refs.Player;
+            string scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
+            bool fromShelves = shelved.Count >= 20;
+            if (!fromShelves)
+            {
+                // 진열된 물건이 거의 없음 (매장 초기화 직후·레벨 시작 등)
+                if (hasStoreArea && storeAreaScene == scene) return; // 같은 맵이면 예전 범위 유지
+                shelved = TrimmedProducts(); // 아니면 매장 물건 전체로 추정 (멀리 튄 것 제외)
+            }
             storeFloorY = PlayerFloor().y;
             if (shelved.Count == 0 && p == null) { hasStoreArea = false; return; }
             var b = new Bounds(p != null ? p.position : shelved[0].transform.position, Vector3.zero);
             foreach (var g in shelved) if (g != null) b.Encapsulate(g.transform.position);
-            storeTopY = b.max.y + 0.4f; // 가장 높이 진열된 물건 위 = 선반 꼭대기 근처
+            storeTopY = fromShelves ? b.max.y + 0.4f : Mathf.Max(b.max.y + 0.4f, storeFloorY + 2.5f); // 가장 높이 진열된 물건 위 = 선반 꼭대기 근처
             b.Expand(new Vector3(2f, 0f, 2f)); // 선반 바깥 통로까지
             storeArea = b;
             hasStoreArea = true;
+            storeAreaScene = scene;
+        }
+
+        /// <summary>매장 물건 전체에서 가장자리 5% 씩(멀리 튄 것)을 뺀 목록</summary>
+        List<GameObject> TrimmedProducts()
+        {
+            var all = new List<GameObject>();
+            foreach (var g in Refs.Products()) if (g != null && g.activeInHierarchy) all.Add(g);
+            if (all.Count < 20) return all;
+            var xs = all.ConvertAll(g => g.transform.position.x); xs.Sort();
+            var zs = all.ConvertAll(g => g.transform.position.z); zs.Sort();
+            int lo = all.Count / 20, hi = all.Count - 1 - all.Count / 20;
+            float x0 = xs[lo], x1 = xs[hi], z0 = zs[lo], z1 = zs[hi];
+            return all.FindAll(g => { var q = g.transform.position; return q.x >= x0 && q.x <= x1 && q.z >= z0 && q.z <= z1; });
         }
 
         void TrackStray(GameObject go)

@@ -13,7 +13,7 @@ namespace ChaosDonation
     {
         public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
         public const string PluginName = "ChaosDonation";
-        public const string PluginVersion = "0.9.5";
+        public const string PluginVersion = "0.9.6";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -31,6 +31,7 @@ namespace ChaosDonation
         internal ConfigEntry<bool> ShowOverlay;
         internal ConfigEntry<int> MaxPlayers;
         internal ConfigEntry<float> StoreResetBurst;
+        internal ConfigEntry<int> StoreResetFlyPercent, StoreResetFlyMax;
         internal ConfigEntry<float> PosesPerSecond;
         internal ConfigEntry<int> MaxFlying;
         float nextStatusAt;
@@ -94,6 +95,11 @@ namespace ChaosDonation
             StoreResetBurst = Config.Bind("Performance", "StoreResetBurstSeconds", 1.5f,
                 "매장 초기화 때 선반 물건을 이 시간(초)에 걸쳐 나눠서 날림. 늘리면 렉이 줄고, 줄이면 더 한꺼번에 날아감");
             EffectManager.StoreResetBurstSeconds = Mathf.Clamp(StoreResetBurst.Value, 0.3f, 10f);
+            StoreResetFlyPercent = Config.Bind("Effects", "StoreResetFlyPercent", 30,
+                "매장 초기화: 시작하자마자 진열된 물건이 전부 '정리 안 됨'(정리 개수 0)이 되고, 그중 이 비율(%)만 하늘로 날아감. 나머지는 선반 위 제자리. 100 = 전부 날림");
+            StoreResetFlyMax = Config.Bind("Effects", "StoreResetFlyMax", 300,
+                "매장 초기화 때 하늘로 날릴 최대 개수 (많을수록 멀티 통신 부담)");
+            ApplyResetFly();
             SlowFactor = Config.Bind("Effects", "SlowFactor", 0.5f,
                 "이동속도 감소 배율 (0.5 = 절반 속도)");
             PopupKey = Config.Bind("UI", "PopupKey", KeyCode.F9,
@@ -144,6 +150,22 @@ namespace ChaosDonation
         }
 
         // 게임이 BepInEx 관리 오브젝트를 지워도 계속 돌도록 별도 Runner 오브젝트가 호출
+        void ApplyResetFly()
+        {
+            EffectManager.StoreResetFlyPercent = Mathf.Clamp(StoreResetFlyPercent.Value, 0, 100);
+            EffectManager.StoreResetFlyMax = Mathf.Clamp(StoreResetFlyMax.Value, 0, 5000);
+        }
+
+        /// <summary>조작판에서 매장 초기화 날리기 비율 저장 (메인 스레드)</summary>
+        internal void SetResetFly(int percent, int max)
+        {
+            StoreResetFlyPercent.Value = Mathf.Clamp(percent, 0, 100);
+            StoreResetFlyMax.Value = Mathf.Clamp(max, 0, 5000);
+            Config.Save();
+            ApplyResetFly();
+            Log.LogInfo($"[ChaosDonation] 매장 초기화 날리기: {EffectManager.StoreResetFlyPercent}% (최대 {EffectManager.StoreResetFlyMax}개)");
+        }
+
         internal void DoUpdate()
         {
             long perfStart = Perf.Now;

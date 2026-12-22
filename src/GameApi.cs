@@ -45,6 +45,13 @@ namespace ChaosDonation
         static PropertyInfo pEvent, pMulti, pPropMgr, pLayoutId, pOnShelf, pCurrentSlot, pIsHost, pIsClient, pLocalSteamId, pHostSteamId;
         static FieldInfo fTransportPeers;
         static MethodInfo mThrow, mTakePlaced, mTriggerGameInfo, mNotifyWorld, mPrepareThrow, mCollectActive, mIsLoose;
+        static MethodInfo mThrow2, mFreezeFloor;
+        static PropertyInfo pIsHeld;
+        // 멀티 동기화 묶어 보내기 (게임은 물건 하나 바뀔 때마다 메시지 하나 → 수백 개면 끊김)
+        static FieldInfo fActiveCtx, fSuppressNotify;
+        static PropertyInfo pRegistry;
+        static MethodInfo mRegTryGetId, mAdvanceRevs, mBroadcastDelta, mRefreshThrownTracking, mCreditPlacement, mRefreshRemoteInv;
+        static bool batchReady, batchBroken;
         static MethodInfo mThrowHeld, mShelfCheck, mSameSearch, mAutoPlace, mSortInv, mRequestSame;
         static MethodInfo mRebuildShelfCands, mCollectShelves, mAutoPlaceOnShelf;
         static MethodInfo mRefreshPresentation, mRefreshView, mSyncHeld, mMarkTransient;
@@ -119,6 +126,9 @@ namespace ChaosDonation
                 pOnShelf = AccessTools.Property(tProp, "IsPlacedOnShelf");
                 pCurrentSlot = AccessTools.Property(tProp, "CurrentShelfSlot");
                 mThrow = AccessTools.Method(tProp, "Throw", new[] { typeof(Vector3) });
+                mThrow2 = AccessTools.Method(tProp, "Throw", new[] { typeof(Vector3), typeof(bool) });
+                mFreezeFloor = AccessTools.Method(tProp, "FreezeFloorPlacement", Type.EmptyTypes);
+                pIsHeld = AccessTools.Property(tProp, "IsHeld");
 
                 mTakePlaced = AccessTools.Method(tSlot, "TryTakePlacedProp");
                 mTriggerGameInfo = AccessTools.Method(AccessTools.TypeByName("EventManager"), "TriggerGameInfoChanged", new[] { tSlot });
@@ -131,6 +141,7 @@ namespace ChaosDonation
                 fTransportPeers = AccessTools.Field(tMulti, "transportAuthorizedPeers");
                 mNotifyWorld = AccessTools.Method(tMulti, "NotifyHostWorldChanged");
                 mPrepareThrow = AccessTools.Method(tMulti, "PrepareAuthoritativeThrowCollision");
+                InitBatchSync(tMulti);
 
                 mCollectActive = AccessTools.Method(AccessTools.TypeByName("PropObjectManager"), "CollectActiveProps");
                 if (tPropRuntime != null) mIsLoose = AccessTools.Method(tPropRuntime, "IsActiveLooseProp");
@@ -532,15 +543,97 @@ namespace ChaosDonation
         }
 
         public static int PendingSyncCount => notifyQueue.Count;
+        public static int BatchesPerSecond = 8, BatchSize = 32; // 초당 8묶음 × 32개 = 초당 256개
 
-        /// <summary>매 프레임 호출: 대기 중인 동기화를 조금씩 보냄</summary>
+        static void InitBatchSync(Type tMulti)
+        {
+            try
+            {
+                fActiveCtx = AccessTools.Field(tMulti, "activeMapContext");
+                fSuppressNotify = AccessTools.Field(tMulti, "suppressHostWorldChangeNotifications");
+                mAdvanceRevs = AccessTools.Method(tMulti, "TryAdvanceHostEntityRevisions");
+                mBroadcastDelta = AccessTools.Method(tMulti, "BroadcastHostWorldDelta");
+                mRefreshThrownTracking = AccessTools.Method(tMulti, "RefreshHostThrownPropTracking");
+                mCreditPlacement = AccessTools.Method(tMulti, "TryCreditCorrectPlacement");
+                mRefreshRemoteInv = AccessTools.Method(tMulti, "RefreshHostRemoteInventoryPresentation", Type.EmptyTypes);
+                var tCtx = AccessTools.TypeByName("MultiplayerMapContext");
+                pRegistry = tCtx != null ? AccessTools.Property(tCtx, "EntityRegistry") : null;
+                var tReg = AccessTools.TypeByName("NetworkEntityRegistry");
+                mRegTryGetId = tReg != null && tProp != null ? AccessTools.Method(tReg, "TryGetId", new[] { tProp, typeof(string).MakeByRefType() }) : null;
+                batchReady = fActiveCtx != null && fSuppressNotify != null && mAdvanceRevs != null && mBroadcastDelta != null
+                             && mRefreshThrownTracking != null && mCreditPlacement != null && mRefreshRemoteInv != null
+                             && pRegistry != null && mRegTryGetId != null;
+                if (!batchReady) Plugin.Log.LogWarning("[ChaosDonation] 멀티 동기화 묶어 보내기 함수를 일부 못 찾음 → 하나씩 보내기로 동작");
+            }
+            catch (Exception e) { batchReady = false; Plugin.Log.LogWarning("[ChaosDonation] 묶어 보내기 준비 실패: " + e.Message); }
+        }
+
+        /// <summary>게임의 NotifyHostWorldChanged 를 여러 물건에 한 번에 (변경 정보 메시지 하나로)</summary>
+        static bool SendBatch(object m, List<Component> props)
+        {
+            var ctx = fActiveCtx.GetValue(m) as Object;
+            if (ctx == null || (bool)fSuppressNotify.GetValue(m)) return true; // 게임이 지금 알림을 막아 둠 = 게임과 같게 무시
+            var reg = pRegistry.GetValue(ctx);
+            if (reg == null) return true;
+            var ids = new List<string>(props.Count);
+            var okProps = new List<Component>(props.Count);
+            foreach (var p in props)
+            {
+                if (p == null) continue;
+                var a = new object[] { p, null };
+                if (mRegTryGetId.Invoke(reg, a) is bool found && found && a[1] is string id && id.Length > 0) { ids.Add(id); okProps.Add(p); }
+                else Call(mNotifyWorld, m, p, 0UL); // 아직 등록 안 된 물건은 게임 방식대로 (등록 포함)
+            }
+            if (ids.Count == 0) return true;
+            var adv = new object[] { ids, null };
+            if (!(mAdvanceRevs.Invoke(m, adv) is bool advOk) || !advOk) return false;
+            ulong me = LocalSteamId;
+            for (int i = 0; i < okProps.Count; i++)
+            {
+                Call(mCreditPlacement, m, okProps[i], ids[i], me);
+                Call(mRefreshThrownTracking, m, okProps[i]);
+            }
+            Call(mRefreshRemoteInv, m);
+            Call(mBroadcastDelta, m, ids);
+            return true;
+        }
+
+        /// <summary>매 프레임 호출: 대기 중인 동기화를 조금씩 보냄 (방장: 여러 개씩 묶어서)</summary>
         public static void FlushNotify()
         {
             if (notifyQueue.Count == 0) { notifyBudget = 0f; return; }
             var m = Multi;
-            if (m == null) { notifyQueue.Clear(); notifySet.Clear(); return; }
+            if (m == null || !IsHost) { notifyQueue.Clear(); notifySet.Clear(); return; } // 방장만 보냄 (게임 함수도 방장이 아니면 무시)
+            float dt = Time.unscaledDeltaTime;
+            if (batchReady && !batchBroken)
+            {
+                float bps = NetGuard.Congested ? 1f : BatchesPerSecond; // 통신이 밀리면 천천히
+                int size = NetGuard.Congested ? 16 : BatchSize;
+                notifyBudget = Mathf.Min(notifyBudget + bps * dt, 2f);
+                while (notifyBudget >= 1f && notifyQueue.Count > 0)
+                {
+                    notifyBudget -= 1f;
+                    int n = Mathf.Min(size, notifyQueue.Count);
+                    var batch = notifyQueue.GetRange(0, n);
+                    notifyQueue.RemoveRange(0, n);
+                    foreach (var p in batch) notifySet.Remove(p);
+                    batch.RemoveAll(p => p == null);
+                    if (batch.Count == 0) continue;
+                    bool ok;
+                    try { ok = SendBatch(m, batch); }
+                    catch (Exception e) { ok = false; Plugin.Log.LogWarning("[ChaosDonation] 묶어 보내기 오류: " + (e.InnerException?.Message ?? e.Message)); }
+                    if (!ok)
+                    {
+                        batchBroken = true;
+                        Plugin.Log.LogWarning("[ChaosDonation] 멀티 동기화 묶어 보내기 실패 → 이번 게임은 하나씩 보내기로");
+                        for (int i = batch.Count - 1; i >= 0; i--) if (notifySet.Add(batch[i])) notifyQueue.Insert(0, batch[i]);
+                        break;
+                    }
+                }
+                return;
+            }
             float nps = NetGuard.Congested ? Mathf.Min(5f, NotifyPerSecond) : NotifyPerSecond; // 통신이 밀리면 천천히
-            notifyBudget = Mathf.Min(notifyBudget + nps * Time.unscaledDeltaTime, 3f);
+            notifyBudget = Mathf.Min(notifyBudget + nps * dt, 3f);
             while (notifyBudget >= 1f && notifyQueue.Count > 0)
             {
                 var prop = notifyQueue[0];
@@ -577,6 +670,50 @@ namespace ChaosDonation
             }
             var ev = Events;
             if (ev != null) Call(mTriggerGameInfo, ev, slot);
+            NotifyWorld(prop);
+            return true;
+        }
+
+        /// <summary>
+        /// 선반 칸에서 빼되 그 자리에 그대로 둠 → '정리 안 됨' 상태 (정리 개수에서 빠짐). 물리·날리기 없음.
+        /// 멀티 동기화는 묶어서 보내고, 물건을 움직이지 않으니 초당 조작 수 제한도 받지 않음.
+        /// </summary>
+        public static bool UnshelveInPlace(Component prop)
+        {
+            if (prop == null || mFreezeFloor == null || !IsOnShelf(prop)) return false;
+            var slot = pCurrentSlot.GetValue(prop) as Component;
+            if (slot == null) return false;
+            var t = prop.transform;
+            var pos = t.position;
+            var rot = t.rotation;
+            var args = new object[] { prop, null };
+            if (!(Call(mTakePlaced, slot, args) is bool ok) || !ok) return false;
+            // 게임의 '바닥에 놓인 물건' 상태로: 선반에서 떼어 내고(부모 해제) 그 자리에 고정
+            if (mThrow2 != null) Call(mThrow2, prop, Vector3.zero, false);
+            else Call(mThrow, prop, Vector3.zero);
+            t.SetPositionAndRotation(pos, rot);
+            var rb = prop.GetComponent<Rigidbody>();
+            if (rb != null && !rb.isKinematic) { rb.velocity = Vector3.zero; rb.angularVelocity = Vector3.zero; }
+            Call(mFreezeFloor, prop);
+            var ev = Events;
+            if (ev != null) Call(mTriggerGameInfo, ev, slot);
+            NotifyWorld(prop);
+            return true;
+        }
+
+        public static bool IsHeld(Component prop) => prop != null && pIsHeld != null && pIsHeld.GetValue(prop) is bool b && b;
+
+        /// <summary>선반 밖에 있는(제자리 고정 포함) 물건을 launchAt 에서 velocity 로 날림 (동기화 포함)</summary>
+        public static bool FlingLoose(Component prop, Vector3 velocity, Vector3 launchAt)
+        {
+            if (prop == null || !prop.gameObject.activeInHierarchy || IsOnShelf(prop) || IsHeld(prop) || InInventory(prop)) return false;
+            if (!TakeWorldBudget()) return false;
+            var m = Multi;
+            if (m != null) Call(mPrepareThrow, m, prop, 0UL);
+            Call(mThrow, prop, velocity);
+            prop.transform.position = launchAt;
+            var rb = prop.GetComponent<Rigidbody>();
+            if (rb != null) { rb.position = launchAt; rb.velocity = velocity; }
             NotifyWorld(prop);
             return true;
         }

@@ -32,6 +32,7 @@ namespace ChaosDonation
             sb.Append("],");
             sb.Append("\"myStatus\":\"").Append(MiniJson.Escape(d.MyStatus ?? "")).Append("\",");
             sb.Append("\"net\":\"").Append(MiniJson.Escape(NetSync.Status ?? "")).Append("\",");
+            sb.Append("\"resetFly\":{\"percent\":").Append(EffectManager.StoreResetFlyPercent).Append(",\"max\":").Append(EffectManager.StoreResetFlyMax).Append("},");
 
             sb.Append("\"game\":").Append(p.StatusJson).Append(',');
 
@@ -137,7 +138,9 @@ button.sm{padding:6px 9px;font-size:13px}
 </section>
 <section class=""wide""><h2>지금 걸린 효과</h2><div id=""active""></div></section>
 <section class=""wide""><h2>후원 기록 (모든 채널)</h2><div class=""hint"">내 채널·같이 하는 사람 채널에 들어온 후원과, 그 효과가 어디서 실행됐는지 (최근 100개). 모든 PC가 모든 채널을 듣고 있어서 각자 화면에 똑같이 보여요.</div><div id=""history"" style=""max-height:320px;overflow:auto;font-size:13px;line-height:1.7""></div></section>
-<section class=""wide""><h2>효과 실행 방식</h2><div class=""hint""><b>대기열</b>: 앞 효과가 끝나야 시작 · <b>바로 적용</b>: 들어오면 바로 실행, 같은 효과가 이미 돌고 있으면 시간만 합산 · <b>바로 적용 + 대기열 비우기</b>: 바로 실행하고 기다리던 효과를 전부 취소</div><div class=""grid"" id=""modes""></div></section>
+<section class=""wide""><h2>효과 실행 방식</h2><div class=""hint""><b>대기열</b>: 앞 효과가 끝나야 시작 · <b>바로 적용</b>: 들어오면 바로 실행, 같은 효과가 이미 돌고 있으면 시간만 합산 · <b>바로 적용 + 대기열 비우기</b>: 바로 실행하고 기다리던 효과를 전부 취소</div><div class=""grid"" id=""modes""></div>
+<div class=""row"" style=""margin-top:14px;flex-wrap:wrap""><span>매장 초기화 — 하늘로 날릴 비율</span><input id=""rfp"" type=""number"" min=""0"" max=""100"" style=""max-width:80px"">%<span>최대</span><input id=""rfm"" type=""number"" min=""0"" style=""max-width:90px"">개<button class=sm onclick=""saveResetFly()"">저장</button></div>
+<div class=""hint"">시작하자마자 진열된 물건이 전부 '정리 안 됨'(정리 개수 0)이 되고, 그중 이 비율만 하늘로 날아가 바닥에 떨어져요. 나머지는 선반 위 제자리. 100% 면 전부 날림 (멀티 통신 부담 큼).</div></section>
 </main><div id=""toast""></div>
 <script>
 const $=id=>document.getElementById(id);let st=null,inited=false,selRole='auto',lastBtnKey='';
@@ -162,6 +165,7 @@ async function refresh(){
  if(!inited){inited=true;$('my').value=st.myChannelId;chk('my');selRole=st.role;drawRoles();
   for(let i=1;i<=NP;i++){const p=st.partners[i-1];$('p'+i).value=p?p.id:'';$('n'+i).value=p?p.name:'';chk('p'+i)}
   drawModes();
+  if(st.resetFly){$('rfp').value=st.resetFly.percent;$('rfm').value=st.resetFly.max}
   $('effects').innerHTML=st.effects.map(e=>`<button class=""eff ${e.world?'world':'personal'}"" onclick=""effect('${e.id}')"">${esc(e.label)}<small>${e.id}</small></button>`).join('');}
  const t=targets(),key=JSON.stringify(t)+st.rules.map(r=>r.amount+r.label).join();
  if(key!=lastBtnKey){lastBtnKey=key;
@@ -174,6 +178,8 @@ async function refresh(){
 }
 const MODES=[['queue','대기열'],['stack','바로 적용 (시간 합산)'],['clear','바로 적용 + 대기열 비우기']];
 function drawModes(){$('modes').innerHTML=st.effects.filter(e=>e.id!='notice').map(e=>`<label class=""mode"" style=""display:flex;flex-direction:column;gap:4px;font-size:13px"">${esc(e.label)}<select data-id=""${e.id}"" onchange=""saveModes()"">${MODES.map(m=>`<option value=""${m[0]}""${m[0]==e.mode?' selected':''}>${m[1]}</option>`).join('')}</select></label>`).join('')}
+async function saveResetFly(){const body=new URLSearchParams({percent:$('rfp').value,max:$('rfm').value});
+ const r=await (await fetch('/api/reset-fly',{method:'POST',body})).json();toast(r.ok?'매장 초기화 설정을 저장했어요':'저장 실패: '+(r.error||''))}
 async function saveModes(){const body=new URLSearchParams();document.querySelectorAll('#modes select').forEach(s=>body.append(s.dataset.id,s.value));
  const r=await (await fetch('/api/modes',{method:'POST',body})).json();toast(r.ok?'실행 방식을 저장했어요':'저장 실패: '+(r.error||''))}
 async function effect(id){const d=$('dur').value;await get('/effect?id='+id+(d?'&duration='+d:'')+'&user='+encodeURIComponent('테스트'));toast('실행: '+id)}
