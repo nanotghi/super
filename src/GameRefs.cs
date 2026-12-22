@@ -14,6 +14,7 @@ namespace ChaosDonation
     {
         readonly Plugin plugin;
         Transform player;
+        float nextPlayerSearch;
         readonly List<GameObject> productCache = new List<GameObject>();
         float productCacheTime = -999f;
 
@@ -30,6 +31,8 @@ namespace ChaosDonation
                 if (player != null) return player;
 
                 if (GameApi.Available && GameApi.Player != null) { player = GameApi.Player.transform; return player; }
+                if (Time.unscaledTime < nextPlayerSearch) return null; // 못 찾았으면 1초 뒤에 다시 (매 프레임 맵 전체 검색 → 렉)
+                nextPlayerSearch = Time.unscaledTime + 1f;
 
                 var cc = UnityEngine.Object.FindObjectOfType<CharacterController>();
                 if (cc != null) { player = cc.transform; return player; }
@@ -38,7 +41,7 @@ namespace ChaosDonation
                 try { tagged = GameObject.FindWithTag("Player"); } catch { }
                 if (tagged != null) { player = tagged.transform; return player; }
 
-                if (Camera.main != null) player = Camera.main.transform.root;
+                if (!GameApi.Available && Camera.main != null) player = Camera.main.transform.root; // 게임 함수 모드에서는 카메라를 플레이어로 착각하지 않게
                 return player;
             }
         }

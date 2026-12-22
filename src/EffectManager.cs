@@ -73,6 +73,7 @@ namespace ChaosDonation
         readonly Queue<EffectRequest> waiting = new Queue<EffectRequest>();
         float nextStartAt;
         public static float GapSeconds = 2f; // 효과 하나 끝나고 다음 효과까지 쉬는 시간
+        public static float StoreResetBurstSeconds = 1.5f; // 매장 초기화: 이 시간 동안 나눠서 날림 (늘리면 렉↓)
         public int WaitingCount => waiting.Count;
 
         /// <summary>알림·참가자 PC 의 매장 효과(알림만)는 바로, 나머지는 대기열로</summary>
@@ -211,7 +212,7 @@ namespace ChaosDonation
                     if (!(GameApi.Available && GameApi.RequestSameProductsSkill())) Magnet(Cnt(10));
                     break;
                 // 바닥 물건 최대 20개를 맞는 선반에 자동 진열 (게임의 자동 진열 함수)
-                case "clean_fairy": CleanFairy(Cnt(20), r.target); break;
+                case "clean_fairy": CleanFairy(Cnt(20), r.target, label, user); break;
                 // 90초: 맞는 선반/같은 상품 하이라이트 + 바라보면 자동 진열 + 근처 같은 상품 자동 줍기 + 가방 정렬
                 case "tidy_helper":
                 {
@@ -286,9 +287,15 @@ namespace ChaosDonation
         public void Tick()
         {
             float now = Time.time;
+            long tq = Perf.Now;
             try { PumpQueue(now); } catch (Exception ex) { Plugin.Log.LogError("[ChaosDonation] 대기열 오류: " + ex); }
+            Perf.Note("대기열에서 효과 시작", tq);
+            long t0 = Perf.Now;
             try { TickMirrors(); } catch (Exception ex) { Plugin.Log.LogWarning("[ChaosDonation] 다른 PC 진상 표시 오류: " + ex.Message); }
+            Perf.Note("다른 PC 진상 표시", t0);
+            t0 = Perf.Now;
             try { CheckStrays(now); } catch (Exception ex) { Plugin.Log.LogWarning("[ChaosDonation] 매장 밖 물건 처리 오류: " + ex.Message); }
+            Perf.Note("떨어진 물건 정리", t0);
             for (int i = active.Count - 1; i >= 0; i--)
             {
                 var e = active[i];
@@ -298,7 +305,9 @@ namespace ChaosDonation
                     if (now >= e.NextTick)
                     {
                         e.NextTick = now + e.Interval;
+                        long te = Perf.Now;
                         e.OnTick?.Invoke(e);
+                        Perf.Note(e.Label, te);
                     }
                     if (now >= e.EndTime) remove = true;
                 }
@@ -335,7 +344,7 @@ namespace ChaosDonation
                 var shelved = new List<Component>();
                 float r2 = radius * radius;
                 foreach (var prop in GameApi.AllProps())
-                    if (GameApi.IsOnShelf(prop) && (prop.transform.position - p.position).sqrMagnitude <= r2)
+                    if (prop != null && (prop.transform.position - p.position).sqrMagnitude <= r2 && GameApi.IsOnShelf(prop))
                         shelved.Add(prop);
                 int done = 0;
                 for (int i = 0; i < count && shelved.Count > 0; i++)
@@ -350,7 +359,7 @@ namespace ChaosDonation
                 {
                     var loose = new List<Component>();
                     foreach (var prop in GameApi.AllProps())
-                        if (GameApi.IsLoose(prop) && (prop.transform.position - p.position).sqrMagnitude <= r2)
+                        if (prop != null && (prop.transform.position - p.position).sqrMagnitude <= r2 && GameApi.IsLoose(prop))
                             loose.Add(prop);
                     while (done < count && loose.Count > 0)
                     {
@@ -450,9 +459,19 @@ namespace ChaosDonation
             }
         }
 
-        void CleanFairy(int count, string target = null)
+        class FairyState { public List<Component> Loose; public int Index, Placed, Want, Tries; }
+
+        /// <summary>바닥 물건을 맞는 선반에 진열. 한 프레임에 몇 개씩만 (한꺼번에 20개 → 순간 멈춤)</summary>
+        void CleanFairy(int count, string target, string label, string user)
         {
-            if (!GameApi.Available) return;
+            if (!GameApi.Available || Refs.Player == null) return;
+            var running = active.Find(a => a.Id == "clean_fairy");
+            if (running != null && running.State is FairyState fs0)
+            {
+                fs0.Want += count; // 진행 중이면 개수만 더함
+                running.EndTime = Mathf.Max(running.EndTime, Time.time + 5f);
+                return;
+            }
             Vector3 center = Refs.Player.position;
             // 같이 하는 사람 채널 후원이면 그 사람 캐릭터 근처를 정리
             if (!string.IsNullOrEmpty(target))
@@ -466,14 +485,25 @@ namespace ChaosDonation
                 if (GameApi.IsLoose(prop)) loose.Add(prop);
             // 기준 캐릭터와 가까운 것부터
             loose.Sort((a, b) => (a.transform.position - center).sqrMagnitude.CompareTo((b.transform.position - center).sqrMagnitude));
-            int placed = 0, tries = 0;
-            foreach (var prop in loose)
+            var st = new FairyState { Loose = loose, Want = count };
+            var e = AddTimed("clean_fairy", label, user, 8f, 0f, ef =>
             {
-                if (placed >= count || ++tries > 200) break;
-                if (GameApi.PlaceOnCorrectShelf(prop)) placed++;
-            }
-            Plugin.Log.LogInfo($"[ChaosDonation] 청소 요정: {placed}개 정리");
-            if (placed == 0) Toast("청소 요정: 정리할 물건을 못 찾았어요");
+                for (int k = 0; k < 3; k++) // 한 프레임에 3개까지
+                {
+                    if (st.Placed >= st.Want || st.Index >= st.Loose.Count || st.Tries >= 200) break;
+                    if (GameApi.InMultiplayer && !GameApi.HasWorldBudget) break; // 멀티: 다음 프레임에
+                    var prop = st.Loose[st.Index++];
+                    st.Tries++;
+                    if (prop == null || !GameApi.IsLoose(prop)) continue;
+                    if (GameApi.PlaceOnCorrectShelf(prop)) st.Placed++;
+                }
+                if (st.Placed >= st.Want || st.Index >= st.Loose.Count || st.Tries >= 200) ef.EndTime = Time.time; // 다 했음
+            }, ef =>
+            {
+                Plugin.Log.LogInfo($"[ChaosDonation] 청소 요정: {st.Placed}개 정리");
+                Toast(st.Placed == 0 ? "청소 요정: 정리할 물건을 못 찾았어요" : $"청소 요정: {st.Placed}개 정리");
+            });
+            e.State = st;
         }
 
         void PickpocketTick(ActiveEffect e)
@@ -505,7 +535,7 @@ namespace ChaosDonation
             shelfPullUntil = float.MaxValue;
             var all = new List<GameObject>();
             float nextScan = 0f;
-            int burstPerTick = 1;
+            float flingRate = 10f, flingAcc = 0f; // 초당 날릴 개수 (1.5초 안에 다 날리게)
             int flung = 0;
             var flungList = new List<GameObject>();
             float hardEnd = Time.time + duration + 120f; // 아무리 늦어도 이때는 끝냄
@@ -520,7 +550,7 @@ namespace ChaosDonation
                     var t = all[i]; all[i] = all[j]; all[j] = t;
                 }
                 nextScan = Time.time + 1f;
-                burstPerTick = Mathf.Max(1, Mathf.CeilToInt(all.Count / 15f)); // 약 1.5초 안에 전부 날림
+                flingRate = Mathf.Max(10f, all.Count / Mathf.Max(0.3f, StoreResetBurstSeconds)); // 약 1.5초 안에 전부 날림
             }
             Rescan();
             SetStoreArea(all);
@@ -528,14 +558,16 @@ namespace ChaosDonation
             if (GameApi.Available && GameApi.InMultiplayer)
                 duration = Mathf.Max(duration, all.Count / Mathf.Max(1f, GameApi.WorldOpsPerSecond) + 5f);
             Plugin.Log.LogInfo($"[ChaosDonation] 매장 초기화 시작: 선반 물건 {all.Count}개, 매장 범위 {storeArea.size.x:0}x{storeArea.size.z:0}m, 바닥 {storeFloorY:0.0} 출발 높이 {storeTopY:0.0}");
-            const float interval = 0.1f;
+            const float interval = 0f; // 매 프레임 조금씩
             AddTimed(id, label, user, duration, interval, e =>
             {
                 // 다 날렸으면 1초마다 다시 훑어서, 그 사이 다시 진열된 물건도 날림
                 if (all.Count == 0 && Time.time >= nextScan) Rescan();
                 // 아직 못 날린 물건이 남았으면 다 날릴 때까지 끝내지 않음 (멀티는 초당 조작 수 제한으로 늦어짐)
                 if (all.Count > 0 && e.EndTime - Time.time < 0.5f && Time.time < hardEnd) e.EndTime = Time.time + 0.5f;
-                int perTick = burstPerTick;
+                flingAcc = Mathf.Min(flingAcc + flingRate * Time.deltaTime, 120f); // 한 프레임 최대 120개
+                int perTick = (int)flingAcc;
+                flingAcc -= perTick;
                 for (int n = 0; n < perTick && all.Count > 0; n++)
                 {
                     if (GameApi.Available && !GameApi.HasWorldBudget) break; // 멀티: 이번엔 여기까지
@@ -585,6 +617,8 @@ namespace ChaosDonation
         float storeFloorY, storeTopY;
         readonly List<KeyValuePair<GameObject, float>> strays = new List<KeyValuePair<GameObject, float>>();
         float nextStrayCheck;
+        int strayCursor = -1, strayMovedTotal;
+        float strayLogAt;
         float shelfPullUntil; // 이때까지는 날아가다 선반에 올라간 물건도 바닥으로 내림 (그 뒤엔 사람이 진열한 걸로 봄)
 
         void SetStoreArea(List<GameObject> shelved)
@@ -657,8 +691,12 @@ namespace ChaosDonation
             if (strays.Count == 0 || now < nextStrayCheck || !hasStoreArea) return;
             nextStrayCheck = now + 0.25f;
             int moved = 0;
-            for (int i = strays.Count - 1; i >= 0; i--)
+            int maxMoves = GameApi.Available && GameApi.InMultiplayer ? int.MaxValue : 40; // 멀티는 초당 조작 제한이 따로 있음
+            int steps = Mathf.Min(strays.Count, 300); // 많으면 나눠서 살펴봄
+            for (int step = 0; step < steps && strays.Count > 0 && moved < maxMoves; step++)
             {
+                if (strayCursor < 0 || strayCursor >= strays.Count) strayCursor = strays.Count - 1;
+                int i = strayCursor--;
                 var go = strays[i].Key;
                 if (go == null || !go.activeInHierarchy || now > strays[i].Value) { strays.RemoveAt(i); continue; }
                 if (!OutsideStore(go)) continue;
@@ -684,7 +722,14 @@ namespace ChaosDonation
                 moved++;
                 // 다시 떨군 물건도 계속 지켜봄 (같은 기한)
             }
-            if (moved > 0) Plugin.Log.LogInfo($"[ChaosDonation] 선반 위·매장 밖에 멈춘 물건 {moved}개 → 매장 바닥 무작위 위치로");
+            // 로그는 5초마다 모아서 (0.25초마다 쓰면 로그 쓰기 자체가 렉)
+            strayMovedTotal += moved;
+            if (strayMovedTotal > 0 && (now >= strayLogAt || strays.Count == 0))
+            {
+                Plugin.Log.LogInfo($"[ChaosDonation] 선반 위·매장 밖에 멈춘 물건 {strayMovedTotal}개 → 매장 바닥 무작위 위치로");
+                strayMovedTotal = 0;
+                strayLogAt = now + 5f;
+            }
         }
 
         // ---------- 이동속도 감소 ----------
@@ -781,6 +826,7 @@ namespace ChaosDonation
             public float NextFloorCheck;
             public int Placed, Gathered;
             public ushort NetId; // 다른 PC 에 보낼 때 쓰는 번호
+            public float NextNear, NextSeek; // 물건 찾기는 가끔만
         }
 
         void StartRobots(string id, string label, string user, float duration, int count)
@@ -840,13 +886,28 @@ namespace ChaosDonation
             return go;
         }
 
+        static Shader litShader;
+        static bool shaderSearched;
+        static readonly Dictionary<int, Material> materialCache = new Dictionary<int, Material>();
+
         static void Paint(Renderer r, Color c)
         {
             if (r == null) return;
-            var shader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("HDRP/Lit") ?? Shader.Find("Standard");
-            if (shader != null) r.material = new Material(shader);
-            r.material.color = c;
-            if (r.material.HasProperty("_BaseColor")) r.material.SetColor("_BaseColor", c);
+            Color32 c32 = c;
+            int key = (c32.r << 24) | (c32.g << 16) | (c32.b << 8) | c32.a;
+            if (!materialCache.TryGetValue(key, out var mat) || mat == null)
+            {
+                if (!shaderSearched)
+                {
+                    shaderSearched = true;
+                    litShader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("HDRP/Lit") ?? Shader.Find("Standard");
+                }
+                mat = litShader != null ? new Material(litShader) : new Material(r.sharedMaterial);
+                mat.color = c;
+                if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", c);
+                materialCache[key] = mat;
+            }
+            r.sharedMaterial = mat;
         }
 
         /// <summary>플레이어 발밑 바닥 높이 (플레이어 몸 위치에서 아래로)</summary>
@@ -868,15 +929,19 @@ namespace ChaosDonation
             return f;
         }
 
+        static readonly RaycastHit[] floorHits = new RaycastHit[32];
+
         /// <summary>바닥 찾기: pos 에서 stepUp 만큼만 위로 올라간 곳에서 아래로 쏨 → 선반·물건 위로 기어오르지 않음</summary>
         Vector3 Floor(Vector3 pos, float stepUp = 0.35f)
         {
-            var hits = Physics.RaycastAll(pos + Vector3.up * stepUp, Vector3.down, stepUp + 6f, ~0, QueryTriggerInteraction.Ignore);
+            int count = Physics.RaycastNonAlloc(pos + Vector3.up * stepUp, Vector3.down, floorHits, stepUp + 6f, ~0, QueryTriggerInteraction.Ignore);
             float best = float.MaxValue;
             Vector3 result = pos;
-            foreach (var h in hits)
+            var player = Refs.Player;
+            for (int i = 0; i < count; i++)
             {
-                if (Refs.Player != null && h.transform.IsChildOf(Refs.Player)) continue;
+                var h = floorHits[i];
+                if (player != null && h.transform.IsChildOf(player)) continue;
                 if (h.rigidbody != null && !h.rigidbody.isKinematic) continue; // 굴러다니는 상품 위로는 안 올라감
                 if (h.distance < best) { best = h.distance; result = h.point; }
             }
@@ -921,10 +986,12 @@ namespace ChaosDonation
             // 청소 로봇: 바닥에 굴러다니는 물건을 주워 플레이어 앞으로 모아 줌
             // (정리 = 선반에 꽂기는 게임 함수가 필요해서 2단계에서)
             // 로봇 한 대당 0.4초에 1개씩만 (한꺼번에 옮기면 렉 + 멀티 동기화 폭주)
-            if (Time.time >= b.NextPick && GameApi.HasWorldBudget)
+            if (Time.time >= b.NextPick && Time.time >= b.NextNear && GameApi.HasWorldBudget)
             {
-                foreach (var go in Refs.ProductsNear(next, 1.0f))
+                b.NextNear = Time.time + 0.2f; // 발밑 확인은 0.2초마다
+                foreach (var go in Refs.Products())
                 {
+                    if (go == null || !go.activeInHierarchy || (go.transform.position - next).sqrMagnitude > 1f) continue;
                     if (!IsLoose(go)) continue;
                     // 맞는 선반에 진열 (게임 함수) → 안 되면 플레이어 앞으로 모아 줌
                     var prop = GameApi.Available ? GameApi.PropOf(go) : null;
@@ -941,14 +1008,17 @@ namespace ChaosDonation
             }
 
             // 근처에 줍을 게 없으면 가장 가까운 바닥 물건 쪽으로 이동
-            if (Time.time > b.TurnAt - 1f)
+            if (Time.time > b.TurnAt - 1f && Time.time >= b.NextSeek)
             {
+                b.NextSeek = Time.time + 1f; // 먼 물건 찾기는 1초에 한 번
                 GameObject best = null; float bd = 15f * 15f;
-                foreach (var go in Refs.ProductsNear(next, 15f))
+                foreach (var go in Refs.Products())
                 {
-                    if (!IsLoose(go)) continue;
+                    if (go == null || !go.activeInHierarchy) continue;
                     float d = (go.transform.position - next).sqrMagnitude;
-                    if (d < bd && d > 1.5f) { bd = d; best = go; }
+                    if (d >= bd || d <= 1.5f) continue;
+                    if (!IsLoose(go)) continue; // 더 가까운 후보일 때만 확인
+                    bd = d; best = go;
                 }
                 if (best != null)
                 {
@@ -971,6 +1041,7 @@ namespace ChaosDonation
             public string Name;
             public Color Shirt;
             public ushort NetId;
+            public float NextSearch; // 선반 물건 찾기는 가끔만 (매 틱 전체 검색 → 렉)
         }
 
         static ushort lastNetId;
@@ -1202,12 +1273,14 @@ namespace ChaosDonation
             float r2 = radius * radius;
             foreach (var prop in GameApi.AllProps())
             {
-                if (!GameApi.IsOnShelf(prop)) continue;
+                if (prop == null) continue;
                 var pos = prop.transform.position;
                 if ((pos - center).sqrMagnitude > r2) continue;
                 // 가까운 것 위주 + 약간 랜덤
                 float score = (pos - from).sqrMagnitude * UnityEngine.Random.Range(0.6f, 1.4f);
-                if (score < bestScore) { bestScore = score; best = prop; }
+                if (score >= bestScore) continue;
+                if (!GameApi.IsOnShelf(prop)) continue; // 진열 여부는 후보일 때만 확인
+                bestScore = score; best = prop;
             }
             return best;
         }
@@ -1250,7 +1323,12 @@ namespace ChaosDonation
             }
             else
             {
-                if (n.Target == null || !GameApi.IsOnShelf(n.Target)) n.Target = PickShelfTarget(pos, radius);
+                if (n.Target != null && !GameApi.IsOnShelf(n.Target)) n.Target = null;
+                if (n.Target == null && Time.time >= n.NextSearch)
+                {
+                    n.Target = PickShelfTarget(pos, radius);
+                    n.NextSearch = Time.time + (n.Target == null ? 1f : 0.25f); // 못 찾으면 1초 뒤에 다시
+                }
                 if (n.Target != null) goal = n.Target.transform.position;
                 else
                 {
@@ -1268,8 +1346,12 @@ namespace ChaosDonation
                     if (n.Target != null) ok = GameApi.ScatterFromShelf(n.Target, dir * n.Force);
                     else if (GameApi.Available)
                         foreach (var prop in GameApi.AllProps())
-                            if (GameApi.IsLoose(prop) && (prop.transform.position - pos).sqrMagnitude < 2.5f * 2.5f)
-                            { ok = GameApi.KickLoose(prop, dir * n.Force); break; }
+                        {
+                            if (prop == null || (prop.transform.position - pos).sqrMagnitude >= 2.5f * 2.5f) continue; // 거리 먼저 (싸게)
+                            if (!GameApi.IsLoose(prop)) continue;
+                            ok = GameApi.KickLoose(prop, dir * n.Force);
+                            break;
+                        }
                     if (ok) n.Thrown++;
                     n.Target = null;
                     n.NextGrab = Time.time + n.GrabEvery;

@@ -1,7 +1,9 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq.Expressions;
 using System.Reflection;
+using System.Threading;
 using HarmonyLib;
 using UnityEngine;
 using Object = UnityEngine.Object;
@@ -48,12 +50,51 @@ namespace ChaosDonation
         static MethodInfo mRefreshPresentation, mRefreshView, mSyncHeld, mMarkTransient;
 
         static Object cachedPlayer;
+        static float nextPlayerSearch;
         static readonly HashSet<string> warned = new HashSet<string>();
+
+        // ---------- 렉 줄이기: 자주 부르는 게임 값은 리플렉션 대신 미리 만든 함수로 ----------
+        static Func<Component, bool> fastOnShelf, fastLoose;
+        static MethodInfo mCanAccept;
+        static FastInvokeHandler hCanAccept;
+        static int mainThreadId = -1;
+        static bool OnMainThread => Thread.CurrentThread.ManagedThreadId == mainThreadId;
+
+        static void BuildFastAccessors()
+        {
+            try
+            {
+                var p = Expression.Parameter(typeof(Component), "p");
+                var asProp = Expression.Convert(p, tProp);
+                if (pOnShelf != null)
+                    fastOnShelf = Expression.Lambda<Func<Component, bool>>(Expression.Property(asProp, pOnShelf), p).Compile();
+                if (mIsLoose != null && mIsLoose.IsStatic && mIsLoose.ReturnType == typeof(bool))
+                {
+                    var ps = mIsLoose.GetParameters();
+                    var args = new List<Expression> { asProp };
+                    for (int i = 1; i < ps.Length; i++)
+                        args.Add(ps[i].ParameterType == typeof(bool) ? (Expression)Expression.Constant(true) : Expression.Default(ps[i].ParameterType));
+                    fastLoose = Expression.Lambda<Func<Component, bool>>(Expression.Call(mIsLoose, args), p).Compile();
+                }
+            }
+            catch (Exception e)
+            {
+                fastOnShelf = null; fastLoose = null;
+                Plugin.Log.LogWarning("[ChaosDonation] 빠른 상품 확인 준비 실패 → 기본 방식으로 동작: " + e.Message);
+            }
+            try
+            {
+                mCanAccept = AccessTools.Method(tPlayer, "CanShelfAcceptPropForSkill");
+                if (mCanAccept != null) hCanAccept = MethodInvoker.GetHandler(mCanAccept);
+            }
+            catch (Exception e) { hCanAccept = null; Plugin.Log.LogWarning("[ChaosDonation] 선반 판정 함수 준비 실패 → 기본 방식: " + e.Message); }
+        }
 
         // ================= 초기화 =================
 
         public static void Init()
         {
+            mainThreadId = Thread.CurrentThread.ManagedThreadId;
             try
             {
                 tPlayer = AccessTools.TypeByName("Player");
@@ -110,6 +151,8 @@ namespace ChaosDonation
                 mRefreshView = AccessTools.Method(tPlayer, "RefreshInventoryView");
                 mSyncHeld = AccessTools.Method(tPlayer, "SyncHeldPropObject");
                 mMarkTransient = AccessTools.Method(tPlayer, "MarkPropRegistryTransient");
+
+                BuildFastAccessors();
 
                 var harmony = new Harmony(Plugin.PluginGuid);
                 PatchPostfix(harmony, AccessTools.Method(tPlayer, "GetPlayerSpeed"), nameof(SpeedPostfix));
@@ -306,8 +349,19 @@ namespace ChaosDonation
                 pRemoteName = AccessTools.Property(tRemoteView, "DisplayName");
                 pRemotePeer = AccessTools.Property(tRemoteView, "PeerId");
             }
-            return Object.FindObjectsOfType(tRemoteView) ?? new Object[0];
+            // 맵 전체 검색은 무거워서 3초 캐시 (모드 통신 상태 표시가 1초마다 부르면 주기적으로 끊김)
+            float now = Time.unscaledTime;
+            bool stale = now - remoteViewsAt > 3f;
+            if (!stale) foreach (var o in remoteViews) if (o == null) { stale = true; break; }
+            if (stale)
+            {
+                remoteViewsAt = now;
+                remoteViews = Object.FindObjectsOfType(tRemoteView) ?? new Object[0];
+            }
+            return remoteViews;
         }
+        static Object[] remoteViews = new Object[0];
+        static float remoteViewsAt = -100f;
 
         public static Component FindRemoteView(string name)
         {
@@ -358,15 +412,33 @@ namespace ChaosDonation
             return list;
         }
 
-        public static bool IsHost => Multi is object m && pIsHost != null && (bool)pIsHost.GetValue(m);
-        public static bool IsClient => Multi is object m && pIsClient != null && (bool)pIsClient.GetValue(m);
+        static bool ReadHost() => Multi is object m && pIsHost != null && (bool)pIsHost.GetValue(m);
+        static bool ReadClient() => Multi is object m && pIsClient != null && (bool)pIsClient.GetValue(m);
+        static int roleFrame = -1;
+        static bool cachedHost, cachedClient;
+
+        /// <summary>방장/참가자 여부는 한 프레임에 한 번만 게임에 물어봄 (물건 하나마다 묻던 것 → 렉)</summary>
+        static void RoleCache()
+        {
+            int f = Time.frameCount;
+            if (f == roleFrame) return;
+            roleFrame = f;
+            cachedHost = ReadHost();
+            cachedClient = ReadClient();
+        }
+        public static bool IsHost { get { if (!OnMainThread) return ReadHost(); RoleCache(); return cachedHost; } }
+        public static bool IsClient { get { if (!OnMainThread) return ReadClient(); RoleCache(); return cachedClient; } }
 
         /// <summary>로컬 플레이어 (멀티의 다른 사람은 RemotePlayerView 라서 Player 는 나 하나)</summary>
         public static Component Player
         {
             get
             {
-                if (cachedPlayer == null) cachedPlayer = Object.FindObjectOfType(tPlayer);
+                if (cachedPlayer == null && Time.unscaledTime >= nextPlayerSearch)
+                {
+                    nextPlayerSearch = Time.unscaledTime + 1f; // 메뉴 등 플레이어가 없을 때 매번 맵 전체 검색하지 않음
+                    cachedPlayer = Object.FindObjectOfType(tPlayer);
+                }
                 return cachedPlayer as Component;
             }
         }
@@ -377,12 +449,18 @@ namespace ChaosDonation
         public static Component PropOf(GameObject go) => go != null && tProp != null ? go.GetComponent(tProp) : null;
 
         public static string LayoutId(Component prop) => pLayoutId?.GetValue(prop) as string ?? prop.name;
-        public static bool IsOnShelf(Component prop) => prop != null && (bool)pOnShelf.GetValue(prop);
+        public static bool IsOnShelf(Component prop)
+        {
+            if (prop == null) return false;
+            if (fastOnShelf != null) { try { return fastOnShelf(prop); } catch { } }
+            return (bool)pOnShelf.GetValue(prop);
+        }
 
         /// <summary>바닥에 굴러다니는(정리 안 된) 상품</summary>
         public static bool IsLoose(Component prop)
         {
             if (prop == null || !prop.gameObject.activeInHierarchy) return false;
+            if (fastLoose != null) { try { return fastLoose(prop); } catch { } }
             if (mIsLoose != null) return Call(mIsLoose, null, prop, true) is bool b && b;
             return !IsOnShelf(prop) && !InInventory(prop);
         }
@@ -391,12 +469,13 @@ namespace ChaosDonation
 
         static readonly List<Component> propCache = new List<Component>();
         static float propCacheTime = -10f;
+        static int propCleanFrame = -1;
 
         public static List<Component> AllProps()
         {
             if (Time.unscaledTime - propCacheTime < 1f)
             {
-                propCache.RemoveAll(p => p == null);
+                if (propCleanFrame != Time.frameCount) { propCleanFrame = Time.frameCount; propCache.RemoveAll(p => p == null); }
                 return propCache;
             }
             propCacheTime = Time.unscaledTime;
@@ -522,14 +601,68 @@ namespace ChaosDonation
         public static bool PlaceOnCorrectShelf(Component prop)
         {
             var player = Player;
-            if (player == null || prop == null || mCollectShelves == null || mAutoPlaceOnShelf == null) return false;
-            if (!TakeWorldBudget()) return false;
-            Call(mRebuildShelfCands, player, prop);
-            var shelves = NewShelfList();
-            Call(mCollectShelves, player, prop, shelves);
-            foreach (var shelf in shelves)
+            if (player == null || prop == null || mAutoPlaceOnShelf == null) return false;
+            if (mCanAccept == null)
+            {
+                // 예전 방식 (게임이 진열대를 매번 전부 찾음 → 느림)
+                if (mCollectShelves == null || !TakeWorldBudget()) return false;
+                Call(mRebuildShelfCands, player, prop);
+                var shelves = NewShelfList();
+                Call(mCollectShelves, player, prop, shelves);
+                foreach (var shelf in shelves)
+                    if (Call(mAutoPlaceOnShelf, player, prop, shelf) is bool ok && ok) return true;
+                return false;
+            }
+            var cands = AcceptingShelves(prop);
+            if (cands.Count == 0 || !TakeWorldBudget()) return false;
+            // 가까운 맞는 선반부터
+            var pos = prop.transform.position;
+            var order = new List<Component>(cands.Count);
+            foreach (var sh in cands) if (sh != null) order.Add(sh);
+            order.Sort((a, b) => (a.transform.position - pos).sqrMagnitude.CompareTo((b.transform.position - pos).sqrMagnitude));
+            foreach (var shelf in order)
                 if (Call(mAutoPlaceOnShelf, player, prop, shelf) is bool ok && ok) return true;
             return false;
+        }
+
+        // 진열대 목록은 10초마다만 새로 찾음 (게임 함수는 물건 하나 진열할 때마다 맵 전체에서 찾아서 렉의 큰 원인)
+        static Object[] shelfCache = new Object[0];
+        static float shelfCacheAt = -100f;
+        static readonly Dictionary<string, KeyValuePair<float, List<Component>>> acceptCache = new Dictionary<string, KeyValuePair<float, List<Component>>>();
+
+        static Object[] Shelves()
+        {
+            float now = Time.unscaledTime;
+            bool stale = shelfCache.Length == 0 || now - shelfCacheAt > 10f || shelfCache[0] == null;
+            if (stale && now - shelfCacheAt > 0.5f)
+            {
+                shelfCacheAt = now;
+                shelfCache = tShelf != null ? Object.FindObjectsOfType(tShelf) ?? new Object[0] : new Object[0];
+                acceptCache.Clear();
+            }
+            return shelfCache;
+        }
+
+        static bool CanAccept(Component shelf, Component prop)
+        {
+            object r;
+            if (hCanAccept != null) { try { r = hCanAccept(null, new object[] { shelf, prop }); } catch { r = Call(mCanAccept, null, shelf, prop); } }
+            else r = Call(mCanAccept, null, shelf, prop);
+            return r is bool b && b;
+        }
+
+        /// <summary>이 상품(같은 종류)을 받을 수 있는 선반들 (5초 캐시)</summary>
+        static List<Component> AcceptingShelves(Component prop)
+        {
+            var shelves = Shelves();
+            var id = LayoutId(prop) ?? "";
+            float now = Time.unscaledTime;
+            if (acceptCache.TryGetValue(id, out var c) && now - c.Key < 5f) return c.Value;
+            var list = new List<Component>();
+            foreach (var o in shelves)
+                if (o is Component s && s != null && CanAccept(s, prop)) list.Add(s);
+            acceptCache[id] = new KeyValuePair<float, List<Component>>(now, list);
+            return list;
         }
 
         // ================= 플레이어 조작 (각자 자기 PC) =================

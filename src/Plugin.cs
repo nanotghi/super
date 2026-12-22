@@ -13,7 +13,7 @@ namespace ChaosDonation
     {
         public const string PluginGuid = "kr.chaosdonation.supermarketchaos";
         public const string PluginName = "ChaosDonation";
-        public const string PluginVersion = "0.9.3";
+        public const string PluginVersion = "0.9.4";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
@@ -30,6 +30,8 @@ namespace ChaosDonation
         Vector2 testMenuScroll;
         internal ConfigEntry<bool> ShowOverlay;
         internal ConfigEntry<int> MaxPlayers;
+        internal ConfigEntry<float> StoreResetBurst;
+        float nextStatusAt;
         internal ConfigEntry<float> WorldOpsPerSecond, EffectGap;
         internal ConfigEntry<bool> QueueEffects;
         internal ConfigEntry<float> OverlayY;
@@ -81,6 +83,9 @@ namespace ChaosDonation
                 "효과 하나가 끝나고 다음 효과가 시작될 때까지 쉬는 시간(초)");
             EffectManager.QueueEffects = QueueEffects.Value;
             EffectManager.GapSeconds = Mathf.Clamp(EffectGap.Value, 0f, 60f);
+            StoreResetBurst = Config.Bind("Performance", "StoreResetBurstSeconds", 1.5f,
+                "매장 초기화 때 선반 물건을 이 시간(초)에 걸쳐 나눠서 날림. 늘리면 렉이 줄고, 줄이면 더 한꺼번에 날아감");
+            EffectManager.StoreResetBurstSeconds = Mathf.Clamp(StoreResetBurst.Value, 0.3f, 10f);
             SlowFactor = Config.Bind("Effects", "SlowFactor", 0.5f,
                 "이동속도 감소 배율 (0.5 = 절반 속도)");
             PopupKey = Config.Bind("UI", "PopupKey", KeyCode.F9,
@@ -133,6 +138,7 @@ namespace ChaosDonation
         // 게임이 BepInEx 관리 오브젝트를 지워도 계속 돌도록 별도 Runner 오브젝트가 호출
         internal void DoUpdate()
         {
+            long perfStart = Perf.Now;
             while (MainThread.TryDequeue(out var act))
             {
                 try { act(); }
@@ -140,6 +146,7 @@ namespace ChaosDonation
             }
             while (Pending.TryDequeue(out var req))
             {
+                long t = Perf.Now;
                 try
                 {
                     if (req.id == "__dump") Dumper.Dump(effects.Refs);
@@ -149,20 +156,30 @@ namespace ChaosDonation
                 {
                     Log.LogError($"[ChaosDonation] 효과 '{req.id}' 실행 오류: {e}");
                 }
+                Perf.Note("효과 시작 " + req.id, t);
             }
 
             Donations.UpdateRole();
             MaybeAutoPopup();
             effects.Tick();
+            long tn = Perf.Now;
             try { NetSync.Update(this); } catch (Exception e) { Log.LogWarning("[ChaosDonation] 모드 통신 오류: " + e.Message); }
+            Perf.Note("모드 통신", tn);
+            tn = Perf.Now;
             GameApi.FlushNotify();
+            Perf.Note("멀티 동기화", tn);
 
             if (Time.unscaledTime >= nextReloadCheck)
             {
                 nextReloadCheck = Time.unscaledTime + 2f;
                 Donations.ReloadIfChanged();
             }
-            StatusJson = effects.StatusJson();
+            if (Time.unscaledTime >= nextStatusAt) // 조작판은 1초마다 읽음 → 매 프레임 만들 필요 없음
+            {
+                nextStatusAt = Time.unscaledTime + 0.25f;
+                StatusJson = effects.StatusJson();
+            }
+            Perf.EndFrame(perfStart);
         }
 
         internal void DoGUI()
