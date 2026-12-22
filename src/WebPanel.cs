@@ -64,7 +64,6 @@ namespace ChaosDonation
                 first = false;
                 sb.Append("{\"amount\":").Append(r.Amount)
                   .Append(",\"label\":\"").Append(MiniJson.Escape(r.Label ?? "")).Append('"')
-                  .Append(",\"keyword\":\"").Append(MiniJson.Escape(r.Keyword ?? "")).Append('"')
                   .Append(",\"box\":").Append(r.Box != null ? "true" : "false").Append('}');
             }
             sb.Append("]}");
@@ -122,8 +121,9 @@ button.sm{padding:6px 9px;font-size:13px}
 </section>
 <section>
 <h2>후원 흉내 (금액표·랜덤박스·멀티 처리 그대로)</h2>
-<div class=""row""><input id=""amt"" type=""number"" placeholder=""금액"" style=""max-width:130px""><input id=""msg"" placeholder=""메시지 (예: !기름손)""></div>
+<div class=""row""><input id=""amt"" type=""number"" placeholder=""금액"" style=""max-width:130px""><input id=""msg"" placeholder=""후원 메시지 (효과와 상관없음)""></div>
 <div class=""don"" id=""freebtn""></div>
+<div class=""hint"">금액이 금액표와 <b>정확히 같을 때만</b> 효과가 나와요. 다른 금액은 감사 알림만 떠요.</div>
 <div id=""presets"" style=""margin-top:10px""></div>
 <div class=""hint"" id=""donhint""></div>
 <div class=""row"" style=""margin-top:10px""><button class=sm onclick=""resetRules()"">금액표를 모드 기본값으로 바꾸기</button><span class=hint>채널·역할 설정은 그대로, 이전 파일은 ChaosDonation.json.bak 으로 보관</span></div>
@@ -166,7 +166,7 @@ async function refresh(){
  const t=targets(),key=JSON.stringify(t)+st.rules.map(r=>r.amount+r.label).join();
  if(key!=lastBtnKey){lastBtnKey=key;
   $('freebtn').innerHTML=t.map(x=>`<button style=""flex:1"" onclick=""donate(+amt.value,msg.value,${x[0]})"">${x[0]=='0'?'내 채널로 후원':esc(x[1])+' 채널로'}</button>`).join('');
-  $('presets').innerHTML=st.rules.map(r=>`<div class=don><span>${r.amount.toLocaleString()}원 · ${esc(r.label)}${r.keyword?' <small style=color:var(--dim)>'+esc(r.keyword)+'</small>':''}</span>${t.map(x=>`<button class=sm onclick=""donate(${r.amount},'',${x[0]})"">${x[0]=='0'?'내 채널':esc(x[1])}</button>`).join('')}</div>`).join('');
+  $('presets').innerHTML=st.rules.map(r=>`<div class=don><span>${r.amount.toLocaleString()}원 · ${esc(r.label)}</span>${t.map(x=>`<button class=sm onclick=""donate(${r.amount},'',${x[0]})"">${x[0]=='0'?'내 채널':esc(x[1])}</button>`).join('')}</div>`).join('');
   $('donhint').textContent=st.currentRole=='host'?'방장 PC: 같이 하는 사람 채널로 들어온 후원도 흉내 낼 수 있어요.':'다른 사람 채널 후원 흉내는 방장 PC에서만 보여요.';}
  const a=(st.game&&st.game.active)||[];const lab=Object.fromEntries(st.effects.map(e=>[e.id,e.label]));
  const wq=(st.game&&st.game.waiting)||[];$('active').innerHTML=(a.length?a.map(x=>`<div>▶ <b>${esc(lab[x.id]||x.id)}</b> ${x.remaining}초 <span style=color:var(--dim)>(${esc(x.user)})</span></div>`).join(''):'<span style=color:var(--dim)>없음</span>')+wq.map((x,i)=>`<div style=color:var(--dim)>⏳ ${i+1}. ${esc(lab[x.id]||x.id)} (${esc(x.user)})</div>`).join('');

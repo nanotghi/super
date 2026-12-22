@@ -13,7 +13,7 @@ namespace ChaosDonation
 {
     /// <summary>
     /// (예전 Node connector 의 역할을 모드 안으로 옮긴 것)
-    /// 치지직 후원 → 금액/키워드/랜덤박스 → 효과 → 멀티 라우팅 → EffectManager 대기열
+    /// 치지직 후원 → 금액/랜덤박스 → 효과 → 멀티 라우팅 → EffectManager 대기열
     ///
     /// 설정 파일: BepInEx/config/ChaosDonation.json (처음 실행 시 기본값으로 생성)
     ///
@@ -37,7 +37,6 @@ namespace ChaosDonation
         internal sealed class Rule
         {
             public long Amount;
-            public string Keyword;
             public string Effect;
             public string Label;
             public float Duration;
@@ -94,7 +93,8 @@ namespace ChaosDonation
 
             try
             {
-                var root = MiniJson.Parse(File.ReadAllText(path, Encoding.UTF8));
+                var text = File.ReadAllText(path, Encoding.UTF8);
+                var root = MiniJson.Parse(text);
                 Role = (MiniJson.GetString(root, "role") ?? "auto").Trim().ToLowerInvariant();
                 MyChannelId = (MiniJson.GetString(root, "chzzkChannelId") ?? "").Trim();
                 var partners = new List<Partner>();
@@ -127,6 +127,7 @@ namespace ChaosDonation
                     foreach (var o in list) rules.Add(ParseRule(o));
                 Rules = rules;
                 _loadedWrite = File.GetLastWriteTimeUtc(path);
+                if (text.Contains("\"keyword\"")) StripKeywords(path, text);
 
                 // 예전(v0.5 이하) 기본 금액표를 손대지 않고 쓰고 있으면 새 기본 금액표로 자동 교체 (채널·역할 유지, .bak 보관)
                 if (IsOldDefaultRules(rules) && !_migrating)
@@ -154,6 +155,24 @@ namespace ChaosDonation
                 Plugin.Log.LogError($"[ChaosDonation] {FileName} 읽기 실패 (JSON 형식 확인): {e.Message}");
                 return false;
             }
+        }
+
+        // v0.9.3: 키워드 기능 없앰 → 예전 설정 파일에 남은 "keyword" 항목을 지움 (헷갈리지 않게)
+        static readonly Regex KeywordPair = new Regex("\"keyword\"\\s*:\\s*(?:\"(?:[^\"\\\\]|\\\\.)*\"|null)\\s*,\\s*");
+        static readonly Regex KeywordPairLast = new Regex(",\\s*\"keyword\"\\s*:\\s*(?:\"(?:[^\"\\\\]|\\\\.)*\"|null)");
+
+        void StripKeywords(string path, string text)
+        {
+            try
+            {
+                var t = KeywordPairLast.Replace(KeywordPair.Replace(text, ""), "");
+                if (t == text) return;
+                MiniJson.Parse(t); // 형식이 깨지면 손대지 않음 (Parse 가 예외)
+                File.WriteAllText(path, t, new UTF8Encoding(false));
+                _loadedWrite = File.GetLastWriteTimeUtc(path);
+                Plugin.Log.LogInfo("[ChaosDonation] 금액표에서 키워드 항목을 지웠어요 → 이제 금액이 정확히 맞을 때만 효과");
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("[ChaosDonation] 키워드 항목 정리 건너뜀: " + e.Message); }
         }
 
         /// <summary>파일이 바뀌었으면 금액표만 다시 읽음 (채널/역할 변경은 게임 재시작 필요)</summary>
@@ -186,7 +205,6 @@ namespace ChaosDonation
             var r = new Rule
             {
                 Amount = MiniJson.GetLong(o, "amount"),
-                Keyword = MiniJson.GetString(o, "keyword"),
                 Effect = MiniJson.GetString(o, "effect"),
                 Label = MiniJson.GetString(o, "label"),
                 Duration = (float)MiniJson.GetLong(o, "duration"),
@@ -446,18 +464,12 @@ namespace ChaosDonation
             _clients.Clear();
         }
 
-        // ================= 금액/키워드 → 효과 =================
-        // 1) 후원 메시지에 키워드(!기름손 등)가 있고 금액이 그 효과 가격 이상이면 그 효과 (여러 개면 비싼 것)
-        // 2) 아니면 금액이 정확히 같은 효과
+        // ================= 금액 → 효과 =================
+        // 금액이 정확히 같은 효과만 (메시지 내용은 상관없음). 금액표에 없는 금액이면 효과 없이 감사 알림만.
 
-        public Rule PickRule(long amount, string text)
+        public Rule PickRule(long amount)
         {
-            var t = (text ?? "").ToLowerInvariant();
-            var byKeyword = Rules
-                .Where(r => !string.IsNullOrEmpty(r.Keyword) && t.Contains(r.Keyword.ToLowerInvariant()) && amount >= r.Amount)
-                .OrderByDescending(r => r.Amount)
-                .FirstOrDefault();
-            return byKeyword ?? Rules.FirstOrDefault(r => r.Amount == amount);
+            return Rules.FirstOrDefault(r => r.Amount == amount);
         }
 
         /// <summary>같은 후원이면 두 PC 에서 같은 숫자가 나오는 난수 [0,1)</summary>
@@ -520,11 +532,11 @@ namespace ChaosDonation
             string dkey = d.IsTest ? null : $"{d.ChannelId}|{d.MsgTime}|{d.Uid ?? d.Nickname}|{d.Amount}|{d.Message}";
             Plugin.Log.LogInfo($"[ChaosDonation] 💰 {who}{d.Nickname}  {d.Amount:N0}원  \"{d.Message}\"");
 
-            var rule = PickRule(d.Amount, d.Message);
+            var rule = PickRule(d.Amount);
             void FeedResult(string where) => _plugin.Feed($"{tag}{owner} 채널 · {d.Nickname} {d.Amount:N0}원 → {boxText}{rule.Label} · {where}");
             if (rule == null)
             {
-                Plugin.Log.LogInfo("[ChaosDonation]    (해당 금액/키워드 효과 없음)");
+                Plugin.Log.LogInfo("[ChaosDonation]    (금액표에 없는 금액 → 효과 없음)");
                 _plugin.Feed($"{tag}{owner} 채널 · {d.Nickname} {d.Amount:N0}원 → 효과 없음 (감사 알림)");
                 _plugin.Notice($"{who}{d.Nickname}님 {d.Amount:N0}원 후원 감사합니다!");
                 return;
@@ -706,7 +718,7 @@ namespace ChaosDonation
             {
                 var where = r.Effect == null ? "" : WorldEffects.Contains(r.Effect) ? "매장" : "개인";
                 var dur = r.DurationMax > r.Duration && r.Duration > 0 ? $" {r.Duration}~{r.DurationMax}초" : "";
-                sb.AppendLine($"  {r.Amount,6}원  {r.Keyword,-8}  {r.Label} ({r.Effect ?? "랜덤박스"}){dur} {where}");
+                sb.AppendLine($"  {r.Amount,6}원  {r.Label} ({r.Effect ?? "랜덤박스"}){dur} {where}");
                 if (r.Box == null) continue;
                 double total = r.Box.Sum(b => b.Weight);
                 foreach (var b in r.Box)
@@ -722,19 +734,19 @@ namespace ChaosDonation
   ""chzzkChannelId"": ""여기에_내_치지직_채널ID"",
   ""partners"": [],
   ""rules"": [
-    { ""amount"": 2000,   ""keyword"": ""!자석"",       ""effect"": ""magnet"",            ""label"": ""자석"",        ""count"": 10 },
-    { ""amount"": 3000,   ""keyword"": ""!요정"",       ""effect"": ""clean_fairy"",       ""label"": ""청소 요정"",   ""count"": 20 },
-    { ""amount"": 3500,   ""keyword"": ""!로봇"",       ""effect"": ""robot_vacuum"",      ""label"": ""로봇청소기"",  ""duration"": 10, ""durationMax"": 25 },
-    { ""amount"": 5500,   ""keyword"": ""!로봇+"",      ""effect"": ""robot_vacuum_plus"", ""label"": ""로봇청소기+"", ""duration"": 20, ""durationMax"": 50 },
-    { ""amount"": 200000, ""keyword"": ""!초기화"",     ""effect"": ""store_reset"",       ""label"": ""매장 초기화"", ""duration"": 15 },
+    { ""amount"": 2000,   ""effect"": ""magnet"",            ""label"": ""자석"",        ""count"": 10 },
+    { ""amount"": 3000,   ""effect"": ""clean_fairy"",       ""label"": ""청소 요정"",   ""count"": 20 },
+    { ""amount"": 3500,   ""effect"": ""robot_vacuum"",      ""label"": ""로봇청소기"",  ""duration"": 10, ""durationMax"": 25 },
+    { ""amount"": 5500,   ""effect"": ""robot_vacuum_plus"", ""label"": ""로봇청소기+"", ""duration"": 20, ""durationMax"": 50 },
+    { ""amount"": 200000, ""effect"": ""store_reset"",       ""label"": ""매장 초기화"", ""duration"": 15 },
 
-    { ""amount"": 5000, ""keyword"": ""!방해박스"", ""label"": ""방해 랜덤박스 1"", ""box"": [
+    { ""amount"": 5000, ""label"": ""방해 랜덤박스 1"", ""box"": [
       { ""effect"": ""slow"",      ""label"": ""이동속도 감소"", ""weight"": 25, ""duration"": 30 },
       { ""effect"": ""oil_hands"", ""label"": ""기름손"",        ""weight"": 25, ""duration"": 30 },
       { ""effect"": ""leaky_bag"", ""label"": ""구멍난 가방"",   ""weight"": 25, ""duration"": 30 },
       { ""effect"": ""prank"",     ""label"": ""나쁜 장난"",     ""weight"": 25, ""count"": 20 }
     ]},
-    { ""amount"": 10000, ""keyword"": ""!방해박스2"", ""label"": ""방해 랜덤박스 2"", ""box"": [
+    { ""amount"": 10000, ""label"": ""방해 랜덤박스 2"", ""box"": [
       { ""effect"": ""pickpocket"",  ""label"": ""소매치기"",    ""weight"": 25, ""duration"": 45 },
       { ""effect"": ""villain_pro"", ""label"": ""숙련된 진상"", ""weight"": 25, ""duration"": 30 },
       { ""effect"": ""chaos"",       ""label"": ""진상 무리"",   ""weight"": 25, ""duration"": 30 },
